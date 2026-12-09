@@ -165,3 +165,24 @@ All 17 integration and unit tests execute in ~0.04s.
 ## License
 
 This project is licensed under the MIT License.
+
+### File management controls
+
+- Ctrl-click toggles items, Shift-click selects a range, Ctrl+A selects all,
+  and dragging across empty space draws a selection box.
+- Ctrl+T opens a tab, Ctrl+W closes it, and Ctrl+Tab switches tabs. Drop files
+  on a tab to transfer them into that folder.
+- Ctrl+C/X/V copies, cuts, and pastes selected files. Transfers show measured
+  progress and support cancellation. Name conflicts offer Keep Both, Replace,
+  Skip, and Cancel.
+- Ctrl+Z undoes completed moves, renames, and Trash actions during the current
+  session. Changed items and occupied original locations stop undo.
+- Space opens Quick Look for images and text, the first PDF page, or a video
+  frame. Open File launches the viewer or player for the full document.
+- Right-click for Compress to ZIP or Extract Archive. These actions use
+  `bsdtar` from libarchive. PDF and video previews use `pdftoppm` and `ffmpeg`.
+- Trash offers Restore Selected, original locations in list view and Properties,
+  and confirmed permanent emptying.
+- Devices & Network discovers volumes with `lsblk`, mounts and unmounts with
+  `udisksctl`, and connects to SMB/SFTP using `gio` and the matching GVFS
+  backend. Include the username in the server address when using a password.
