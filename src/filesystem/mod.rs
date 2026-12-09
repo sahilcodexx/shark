@@ -5,6 +5,7 @@ pub mod error;
 pub mod metadata;
 pub mod monitor;
 pub mod operations;
+pub mod jobs;
 pub mod scanner;
 
 pub use cache::DirectoryCache;
