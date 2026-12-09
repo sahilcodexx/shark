@@ -1,5 +1,11 @@
 //! Main application window layout and controller for Shark GPUI.
 
+#[path = "features.rs"]
+mod features;
+use features::{Tab, TaskState, QuickLook};
+use std::collections::BTreeSet;
+use crate::filesystem::{jobs, desktop};
+
 use super::updater::{self, Update};
 use crate::filesystem::DirectoryCache;
 use crate::filesystem::operations::{open_in_terminal, open_path};
@@ -23,6 +29,7 @@ use std::sync::Arc;
 
 #[derive(Clone)]
 struct DraggedFile {
+    paths: std::rc::Rc<std::cell::RefCell<Vec<(PathBuf, bool)>>> ,
     path: PathBuf,
     is_directory: bool,
     icon_name: &'static str,
@@ -69,7 +76,8 @@ impl Render for DragPreview {
                         .overflow_hidden().child(preview))
                     .child(div().min_w_0().truncate().text_size(px(12.))
                         .text_color(self.theme.text_primary).child(
-                            self.file.path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+                            if self.file.paths.borrow().len() > 1 { format!("{} items", self.file.paths.borrow().len()) }
+                            else { self.file.path.file_name().unwrap_or_default().to_string_lossy().into_owned() }
                         )),
             )
     }
@@ -142,6 +150,24 @@ pub struct MainWindow {
     pub filtered_indices: Vec<usize>,
     pub search_query: String,
     pub selected_index: Option<usize>,
+    selection: BTreeSet<PathBuf>,
+    selection_anchor: Option<usize>,
+    tabs: Vec<Tab>,
+    active_tab: usize,
+    undo_stack: Vec<Vec<jobs::Undo>>,
+    operation: Option<TaskState>,
+    quick_look: Option<QuickLook>,
+    drives: Vec<desktop::Drive>,
+    drive_error: Option<String>,
+    network_mounts: Vec<PathBuf>,
+    trash_origins: std::collections::BTreeMap<PathBuf, PathBuf>,
+    server_input: Option<String>,
+    server_password: String,
+    server_password_focus: bool,
+    selection_box: Option<(gpui::Point<gpui::Pixels>, gpui::Point<gpui::Pixels>)>,
+    selection_box_base: BTreeSet<PathBuf>,
+    row_bounds: std::collections::BTreeMap<PathBuf, gpui::Bounds<gpui::Pixels>>,
+
     context_menu: Option<(PathBuf, gpui::Point<gpui::Pixels>)>,
     tags: std::collections::BTreeMap<PathBuf, Vec<String>>,
     active_tag: Option<&'static str>,
@@ -183,7 +209,7 @@ pub struct MainWindow {
     pub path_editing: bool,
     rename_target: Option<PathBuf>,
     path_select_all: bool,
-    file_clipboard: Option<(PathBuf, bool)>,
+    file_clipboard: Option<(Vec<PathBuf>, bool)>,
     drag_hover: Option<(PathBuf, gpui::Task<()>)>,
     drag_scroll: Option<gpui::Task<()>>,
     pub path_input_text: String,
@@ -238,6 +264,12 @@ impl MainWindow {
             filtered_indices: Vec::new(),
             search_query: String::new(),
             selected_index: None,
+            selection: BTreeSet::new(), selection_anchor: None,
+            tabs: vec![Tab { path: initial_path.clone(), history: NavigationHistory::new(initial_path.clone()), selection: BTreeSet::new(), scroll: UniformListScrollHandle::new() }],
+            active_tab: 0, undo_stack: Vec::new(), operation: None, quick_look: None,
+            drives: Vec::new(), drive_error: None, network_mounts: Vec::new(), trash_origins: Default::default(), server_input: None, server_password: String::new(), server_password_focus: false,
+            selection_box: None, selection_box_base: BTreeSet::new(), row_bounds: Default::default(),
+
             context_menu: None,
             tags: cfg.tags,
             active_tag: None,
@@ -299,6 +331,13 @@ impl MainWindow {
         };
 
         win.navigate_to(initial_path, cx);
+        win.load_drives(cx);
+        cx.spawn(async move |view, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
+                if view.update(cx, |this, cx| this.load_drives(cx)).is_err() { break; }
+            }
+        }).detach();
         win
     }
 
@@ -332,6 +371,10 @@ impl MainWindow {
         self.history.navigate_to(path.clone());
         self.current_path = path.clone();
         self.selected_index = None;
+        self.selection.clear();
+        self.selection_anchor = None;
+        self.selection_box = None;
+        self.quick_look = None;
         self.context_menu = None;
         self.close_properties();
         self.path_editing = false;
@@ -342,6 +385,12 @@ impl MainWindow {
         self.show_filter_menu = false;
         self.show_more_menu = false;
         self.scroll_handle = UniformListScrollHandle::new();
+
+        self.trash_origins.clear();
+        if path == jobs::trash_root().join("files") {
+            let _ = std::fs::create_dir_all(&path);
+            self.load_trash_origins(cx);
+        }
 
         // 1. Instant zero-latency display from DirectoryCache (KDE Dolphin / GNOME Files style)
         if let Some(cached) = self.dir_cache.get(&path) {
@@ -378,6 +427,7 @@ impl MainWindow {
         let cancellable = self.scan_cancellable.clone();
 
         cx.spawn(async move |this, cx| {
+            let mut first_batch = true;
             loop {
                 if cancellable.load(Ordering::Relaxed) {
                     break;
@@ -409,8 +459,11 @@ impl MainWindow {
 
                 let finished = completed.is_some() || error.is_some();
                 if !batches.is_empty() || finished {
+                    let replace_cached = first_batch;
+                    first_batch = false;
                     let _ = this.update(cx, |win, cx| {
                         win.scan_error = error;
+                        if replace_cached { win.entries.clear(); }
                         for batch in batches {
                             win.entries.extend(batch);
                         }
@@ -595,7 +648,10 @@ impl MainWindow {
     pub fn commit_path_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(path) = self.rename_target.as_ref() {
             match crate::filesystem::operations::rename_path(path, &self.path_input_text) {
-                Ok(_) => {
+                Ok(target) => {
+                    if target != *path {
+                        if let Ok(undo) = jobs::record_move(path.clone(), target) { self.undo_stack.push(vec![undo]); }
+                    }
                     self.rename_target = None;
                     self.path_editing = false;
                     self.refresh(cx);
@@ -670,7 +726,9 @@ impl MainWindow {
     pub fn go_back(&mut self, cx: &mut Context<Self>) {
         if self.history.can_go_back() {
             if let Some(prev) = self.history.go_back() {
+                let history = self.history.clone();
                 self.navigate_to(prev, cx);
+                self.history = history;
             }
         }
     }
@@ -678,7 +736,9 @@ impl MainWindow {
     pub fn go_forward(&mut self, cx: &mut Context<Self>) {
         if self.history.can_go_forward() {
             if let Some(next) = self.history.go_forward() {
+                let history = self.history.clone();
                 self.navigate_to(next, cx);
+                self.history = history;
             }
         }
     }
@@ -3507,7 +3567,7 @@ impl MainWindow {
                         sidebar.child(self.render_sidebar_section("Favorites", favorites, theme, cx))
                     })
                     .child(self.render_sidebar_section("Locations", locations, theme, cx))
-                    .child(self.render_sidebar_tags_section("Tags", tags, theme, cx)),
+                    .child(self.render_sidebar_tags_section("Tags", tags, theme, cx)).child(self.render_devices(theme, cx)),
             )
     }
 
@@ -3541,8 +3601,12 @@ impl MainWindow {
                 let row = div().id(ElementId::from(id));
                 let row = if id == "place-trash" {
                     row.drag_over::<DraggedFile>(move |style, _, _, _| style.bg(theme_selection))
+                        .drag_over::<gpui::ExternalPaths>(move |style, _, _, _| style.bg(theme_selection))
+                        .on_drop(cx.listener(|this, files: &gpui::ExternalPaths, window, cx| {
+                            this.confirm_trash_paths(files.paths().to_vec(), window, cx);
+                        }))
                         .on_drop(cx.listener(|this, file: &DraggedFile, window, cx| {
-                            this.confirm_trash(file.path.clone(), window, cx);
+                            this.confirm_trash_paths(file.paths.borrow().iter().map(|(path, _)| path.clone()).collect(), window, cx);
                         }))
                 } else {
                     let element = Self::folder_drop_target(row, path.clone(), *theme, cx);
@@ -3783,71 +3847,19 @@ impl MainWindow {
     }
 
     fn confirm_trash(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if dirs::data_local_dir().is_some_and(|data| path.starts_with(data.join("Trash/files"))) {
-            return;
+        if !self.selection.contains(&path) {
+            self.selection.clear();
+            self.selection.insert(path);
         }
-        let detail = path.file_name().map(|name| name.to_string_lossy());
-        let answer = window.prompt(
-            gpui::PromptLevel::Warning, "Move this item to Trash?", detail.as_deref(),
-            &[gpui::PromptButton::ok("Move to Trash"), gpui::PromptButton::cancel("Cancel")], cx,
-        );
-        let executor = cx.background_executor().clone();
-        cx.spawn_in(window, async move |view, cx| {
-            if answer.await != Ok(0) { return; }
-            let result = executor.spawn(async move {
-                crate::filesystem::operations::trash_paths(&[path])
-            }).await;
-            match result {
-                Ok(_) => { let _ = view.update(cx, |this, cx| this.refresh(cx)); }
-                Err(error) => {
-                    let _ = cx.prompt(gpui::PromptLevel::Critical,
-                        "Could not move item to Trash", Some(&error), &["ok"]).await;
-                }
-            }
-        }).detach();
+        self.trash_selected(window, cx);
     }
 
     fn transfer_files(
         &mut self, paths: Vec<PathBuf>, destination: PathBuf, move_items: bool,
         window: &mut Window, cx: &mut Context<Self>,
     ) {
-        if paths.is_empty() || dirs::data_local_dir().is_some_and(|data| {
-            destination.starts_with(data.join("Trash/files"))
-        }) { return; }
-        let cut_path = (move_items && paths.len() == 1).then(|| paths[0].clone());
-        let sources: Vec<_> = paths.iter().filter_map(|path| path.parent().map(Path::to_path_buf)).collect();
-        let target = destination.clone();
-        let job = cx.background_executor().spawn(async move {
-            let mut errors = Vec::new();
-            for path in paths {
-                if move_items && path.parent() == Some(target.as_path()) { continue; }
-                if let Err(error) = crate::filesystem::operations::transfer_into(&path, &target, move_items) {
-                    errors.push(error);
-                }
-            }
-            errors
-        });
-        cx.spawn_in(window, async move |view, cx| {
-            let errors = job.await;
-            let _ = view.update(cx, |this, cx| {
-                if errors.is_empty()
-                    && let Some(path) = cut_path
-                    && path.parent() != Some(destination.as_path())
-                    && this.file_clipboard.as_ref().is_some_and(|(item, cut)| *cut && item == &path)
-                {
-                    this.file_clipboard = None;
-                }
-                this.dir_cache.invalidate(&destination);
-                for parent in &sources { this.dir_cache.invalidate(parent); }
-                if this.current_path == destination || sources.contains(&this.current_path) {
-                    this.refresh(cx);
-                }
-            });
-            if let Some(error) = errors.first() {
-                let _ = cx.prompt(gpui::PromptLevel::Warning,
-                    "Could not transfer files", Some(error), &["ok"]).await;
-            }
-        }).detach();
+        if destination.starts_with(jobs::trash_root().join("files")) { return; }
+        self.start_transfer(paths, destination, move_items, window, cx);
     }
 
     fn drop_target(
@@ -3857,7 +3869,7 @@ impl MainWindow {
         element
             .on_drop(cx.listener(move |this, file: &DraggedFile, window, cx| {
                 this.drag_hover = None;
-                this.transfer_files(vec![file.path.clone()], destination.clone(), true, window, cx);
+                this.transfer_files(file.paths.borrow().iter().map(|(path, _)| path.clone()).collect(), destination.clone(), !window.modifiers().control, window, cx);
             }))
             .on_drop(cx.listener(move |this, files: &gpui::ExternalPaths, window, cx| {
                 this.drag_hover = None;
@@ -3962,17 +3974,44 @@ impl MainWindow {
         theme: theme::ThemeColors, cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
         let file = DraggedFile {
+            paths: std::rc::Rc::new(std::cell::RefCell::new(vec![(entry.path.clone(), entry.is_directory)])),
             path: entry.path.clone(), is_directory: entry.is_directory,
             icon_name: entry.icon_name, thumbnail,
         };
+        let measure = cx.weak_entity();
+        let measure_path = entry.path.clone();
+        let element = element.relative().child(
+            gpui::canvas(move |bounds, _, cx| {
+                if let Some(view) = measure.upgrade() {
+                    view.update(cx, |this, _| { this.row_bounds.insert(measure_path, bounds); });
+                }
+            }, |_, _, _, _| {}).absolute().inset_0(),
+        );
+        let weak = cx.weak_entity();
         let element = element
-            .on_drag(file, move |file, grab_offset, _, cx| {
-                cx.new(|_| DragPreview { file: file.clone(), grab_offset, theme })
+            .on_drag(file, move |file, grab_offset, window, cx| {
+                let file = file.clone();
+                if let Some(view) = weak.upgrade() {
+                    *file.paths.borrow_mut() = view.update(cx, |this, cx| {
+                        if !this.selection.contains(&file.path) {
+                            this.selection.clear();
+                            this.selection.insert(file.path.clone());
+                            this.selected_index = this.filtered_indices.iter().position(|&i| this.entries[i].path == file.path);
+                            cx.notify();
+                        }
+                        this.selected_paths().into_iter().map(|path| {
+                            let directory = this.entries.iter().find(|entry| entry.path == path).is_some_and(|entry| entry.is_directory);
+                            (path, directory)
+                        }).collect()
+                    });
+                }
+                let _ = window;
+                cx.new(|_| DragPreview { file, grab_offset, theme })
             })
-            .external_drag_payload(|file: &DraggedFile, _, _| {
-                Some(gpui::ExternalDragPayload::Files(gpui::FileDragPaths::new([
-                    (file.path.clone(), file.is_directory),
-                ])))
+            .external_drag_payload(move |file: &DraggedFile, _, _| {
+                Some(gpui::ExternalDragPayload::Files(gpui::FileDragPaths::new(
+                    file.paths.borrow().clone()
+                )))
             });
         if entry.is_directory {
             let target = entry.path.clone();
@@ -3983,7 +4022,7 @@ impl MainWindow {
         }
     }
 
-    fn select_with_keys(&mut self, key: &str, cx: &mut Context<Self>) {
+    fn select_with_keys(&mut self, key: &str, modifiers: gpui::Modifiers, cx: &mut Context<Self>) {
         let Some(last) = self.filtered_indices.len().checked_sub(1) else { return };
         let stride = if self.view_mode == ViewMode::Grid { self.grid_cols.max(1) } else { 1 };
         let index = match (key, self.selected_index) {
@@ -3995,7 +4034,7 @@ impl MainWindow {
             ("right", Some(i)) => i.saturating_add(1).min(last),
             (_, Some(i)) => i.min(last),
         };
-        self.selected_index = Some(index);
+        self.choose(index, modifiers, cx);
         self.scroll_handle.scroll_to_item(index / stride, gpui::ScrollStrategy::Nearest);
         cx.notify();
     }
@@ -4007,7 +4046,9 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) {
         if let Some(entry) = self.entry_at(index) {
-            self.context_menu = Some((entry.path.clone(), position));
+            let path = entry.path.clone();
+            if !self.selection.contains(&path) { self.selection.clear(); self.selection.insert(path.clone()); }
+            self.context_menu = Some((path, position));
             self.selected_index = Some(index);
             cx.notify();
         }
@@ -4050,8 +4091,9 @@ impl MainWindow {
         let trash_path = path.clone();
         let in_trash =
             dirs::data_local_dir().is_some_and(|data| path.starts_with(data.join("Trash/files")));
-        let can_rename = !in_trash && path.file_name().is_some_and(|name| name.to_str().is_some());
-        let rows = 6 + usize::from(can_open_with) + usize::from(can_rename) - usize::from(in_trash);
+        let can_extract = self.selection.len() == 1 && (entry.content_type.contains("archive") || entry.content_type.contains("zip"));
+        let can_rename = self.selection.len() == 1 && !in_trash && path.file_name().is_some_and(|name| name.to_str().is_some());
+        let rows = 14 + usize::from(can_open_with) + usize::from(can_rename) - usize::from(in_trash);
         let height = px(rows as f32 * 30. + 10.);
 
         Some(
@@ -4093,6 +4135,31 @@ impl MainWindow {
                             this.context_menu = None;
                             cx.notify();
                         }))
+                        .child(item("file-menu-copy", "Copy", "copy").on_click(
+                            cx.listener(|this, _, _, cx| { this.context_menu = None; this.copy_selection(false, cx); })))
+                        .when(!in_trash, |menu| menu.child(item("file-menu-cut", "Cut", "copy").on_click(
+                            cx.listener(|this, _, _, cx| { this.context_menu = None; this.copy_selection(true, cx); }))))
+                         .child(item("file-menu-paste", "Paste", "folder").on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.context_menu = None; this.paste_selection(window, cx);
+                            })))
+                        .child(item("file-menu-tab", "Open in New Tab", "folder").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.context_menu = None;
+                                if let Some(entry) = this.selected_index.and_then(|i| this.entry_at(i)) {
+                                    let path = if entry.is_directory { entry.path.clone() } else { this.current_path.clone() };
+                                    this.new_tab(path, cx);
+                                }
+                            })))
+                        .child(item("file-menu-preview", "Quick Look", "eye").on_click(
+                            cx.listener(|this, _, _, cx| { this.context_menu = None; this.open_quick_look(cx); })))
+                        .when(!in_trash, |menu| menu
+                            .child(item("file-menu-zip", "Compress to ZIP", "archive").on_click(
+                                cx.listener(|this, _, window, cx| { this.context_menu = None; this.archive_selected(false, window, cx); })))
+                            .when(can_extract, |menu| menu.child(item("file-menu-extract", "Extract Archive", "archive").on_click(
+                                cx.listener(|this, _, window, cx| { this.context_menu = None; this.archive_selected(true, window, cx); })))))
+                        .when(in_trash, |menu| menu.child(item("file-menu-restore", "Restore", "rotate-ccw").on_click(
+                            cx.listener(|this, _, window, cx| { this.context_menu = None; this.restore_selected(window, cx); }))))
                         .child(item("file-menu-open", "Open", "external-link").on_click(
                             cx.listener(move |this, _, _, cx| {
                                 this.context_menu = None;
@@ -4202,7 +4269,7 @@ impl MainWindow {
         range
             .map(|i| {
                 let entry = &self.entries[self.filtered_indices[i]];
-                let is_selected = self.selected_index == Some(i);
+                let is_selected = self.selection.contains(&entry.path);
                 let thumb_path = self.thumbnails.get_thumbnail_path(&entry.path, entry.content_type, entry.size);
 
                 Self::draggable_row(div().id(ElementId::from(format!("list-row-{}", i))), entry, thumb_path.clone(), theme, cx)
@@ -4235,8 +4302,7 @@ impl MainWindow {
                             this.selected_index = Some(i);
                             this.open_selected(cx);
                         } else {
-                            this.selected_index = Some(i);
-                            cx.notify();
+                            this.choose(i, ev.modifiers(), cx);
                         }
                     }))
                     // Name & Icon
@@ -4265,20 +4331,14 @@ impl MainWindow {
                                 }
                             })
                             .child(
-                                div()
-                                    .text_size(px(theme::TEXT_BODY))
-                                    .text_color(if is_selected {
-                                        theme.text_primary
-                                    } else {
-                                        theme.text_primary
-                                    })
-                                    .font_weight(if entry.is_directory {
-                                        gpui::FontWeight::SEMIBOLD
-                                    } else {
-                                        gpui::FontWeight::NORMAL
-                                    })
-                                    .overflow_hidden()
-                                    .child(entry.name.clone()),
+                                div().flex_1().min_w_0().flex().flex_col()
+                                    .child(div().text_size(px(theme::TEXT_BODY)).text_color(theme.text_primary)
+                                        .font_weight(if entry.is_directory { gpui::FontWeight::SEMIBOLD } else { gpui::FontWeight::NORMAL })
+                                        .truncate().child(entry.name.clone()))
+                                    .children(self.trash_origins.get(&entry.path).map(|path| {
+                                        div().text_size(px(10.)).text_color(theme.text_muted).truncate()
+                                            .child(format!("From {}", path.display()))
+                                    })),
                             ),
                     )
                     // Size
@@ -4343,7 +4403,7 @@ impl MainWindow {
                     .gap_3()
                     .children((start..end).map(|i| {
                         let entry = &self.entries[self.filtered_indices[i]];
-                        let is_selected = self.selected_index == Some(i);
+                        let is_selected = self.selection.contains(&entry.path);
                         let thumb_path = self.thumbnails.get_thumbnail_path(&entry.path, entry.content_type, entry.size);
 
                         Self::draggable_row(div().id(ElementId::from(format!("grid-card-{}", i))), entry, thumb_path.clone(), theme, cx)
@@ -4375,8 +4435,7 @@ impl MainWindow {
                                     this.selected_index = Some(i);
                                     this.open_selected(cx);
                                 } else {
-                                    this.selected_index = Some(i);
-                                    cx.notify();
+                                    this.choose(i, ev.modifiers(), cx);
                                 }
                             }))
                             // Thumbnail / Icon Area - Fixed height so it NEVER shrinks to 0
@@ -4479,6 +4538,11 @@ impl MainWindow {
             details.push(("Permissions", entry.formatted_permissions()));
         }
         details.push(("Location", path.to_string_lossy().into_owned()));
+        if self.in_trash() {
+            if let Ok(original) = jobs::original_path(path) {
+                details.push(("Original", original.to_string_lossy().into_owned()));
+            }
+        }
         let path_for_copy = path.to_path_buf();
         let icon_path = entry.map_or_else(
             || "folder.svg".into(),
@@ -4649,7 +4713,6 @@ impl Render for MainWindow {
         }
 
         let total_items = self.filtered_indices.len();
-        let selected_size = self.selected_index.and_then(|idx| self.entry_at(idx)).map(|e| e.formatted_size());
         let free_space = crate::utils::get_disk_free_space(&self.current_path).unwrap_or_else(|| "0 GB".to_string());
         let focus_handle = self.focus_handle.clone();
 
@@ -4665,6 +4728,7 @@ impl Render for MainWindow {
 
         let toolbar = self.render_header(&theme, cx);
         let sidebar = self.render_sidebar(&theme, cx);
+        self.row_bounds.clear();
         let pane = self.render_pane(&theme, cx);
 
         // Bottom Status Bar
@@ -4679,15 +4743,7 @@ impl Render for MainWindow {
             .justify_between()
             .text_size(px(theme::TEXT_CAPTION))
             .text_color(theme.text_faint)
-            .child(format!(
-                "{} items{}",
-                total_items,
-                if let Some(size) = selected_size {
-                    format!(" | 1 selected ({})", size)
-                } else {
-                    String::new()
-                }
-            ))
+            .child(format!("{} items · {} selected", total_items, self.selection.len()))
             .child(format!("{} free", free_space));
 
         let content_panel = Self::drop_target(
@@ -4713,6 +4769,38 @@ impl Render for MainWindow {
                     .child(pane),
             )
             .child(status_bar)
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                if this.row_bounds.values().any(|bounds| bounds.contains(&event.position)) { return; }
+                if !event.modifiers.control { this.selection.clear(); }
+                this.selection_box_base = this.selection.clone();
+                this.selected_index = None;
+                this.selection_box = Some((event.position, event.position));
+                cx.notify();
+            }))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                let Some((start, _)) = this.selection_box else { return };
+                if event.pressed_button != Some(MouseButton::Left) { this.selection_box = None; return; }
+                let end = event.position;
+                let bounds = gpui::Bounds::from_corners(
+                    gpui::point(start.x.min(end.x), start.y.min(end.y)),
+                    gpui::point(start.x.max(end.x), start.y.max(end.y)),
+                );
+                this.selection = this.selection_box_base.clone();
+                for (path, item) in &this.row_bounds {
+                    if bounds.intersects(item) { this.selection.insert(path.clone()); }
+                }
+                this.selected_index = this.filtered_indices.iter().position(|&i| this.selection.contains(&this.entries[i].path));
+                this.selection_box = Some((start, end));
+                cx.notify();
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                this.selection_box = None;
+                cx.notify();
+            }))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                this.selection_box = None;
+                cx.notify();
+            }))
             .on_drag_move(cx.listener(|this, _: &gpui::DragMoveEvent<DraggedFile>, window, cx| {
                 this.start_drag_scroll(window, cx);
             }))
@@ -4781,6 +4869,48 @@ impl Render for MainWindow {
                         cx.notify();
                     }
                     return;
+                }
+
+                if this.server_input.is_some() {
+                    match key {
+                        "escape" => { this.server_input = None; this.server_password.clear(); }
+                        "enter" => this.connect_server(window, cx),
+                        "tab" => this.server_password_focus = !this.server_password_focus,
+                        "backspace" => {
+                            if this.server_password_focus { this.server_password.pop(); }
+                            else { this.server_input.as_mut().unwrap().pop(); }
+                        }
+                        "v" if modifiers.control && !this.server_password_focus => {
+                            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                                this.server_input = Some(text.trim().into());
+                            }
+                        }
+                        _ => if !modifiers.control && !modifiers.alt {
+                            if let Some(text) = ev.keystroke.key_char.as_deref() {
+                                if this.server_password_focus { this.server_password.push_str(text); }
+                                else { this.server_input.as_mut().unwrap().push_str(text); }
+                            }
+                        },
+                    }
+                    cx.notify();
+                    return;
+                }
+                if this.quick_look.is_some() {
+                    if matches!(key, "escape" | "space") { this.quick_look = None; cx.notify(); }
+                    return;
+                }
+                if !this.path_editing && modifiers.control {
+                    match key {
+                        "t" => { this.new_tab(this.current_path.clone(), cx); return; }
+                        "w" => { this.close_tab(this.active_tab, cx); return; }
+                        "tab" => {
+                            let next = if modifiers.shift { (this.active_tab + this.tabs.len() - 1) % this.tabs.len() }
+                                else { (this.active_tab + 1) % this.tabs.len() };
+                            this.switch_tab(next, cx); return;
+                        }
+                        "z" => { this.undo_last(window, cx); return; }
+                        _ => {}
+                    }
                 }
 
                 // 0. Command Palette Mode
@@ -4922,24 +5052,28 @@ impl Render for MainWindow {
 
                 // 2. Normal File View Mode
                 match key {
-                    "up" | "down" | "home" | "end" => this.select_with_keys(key, cx),
-                    "left" | "right" if this.view_mode == ViewMode::Grid => this.select_with_keys(key, cx),
-                    "f2" | "delete" => {
+                    "up" | "down" | "home" | "end" => this.select_with_keys(key, modifiers, cx),
+                    "left" | "right" if this.view_mode == ViewMode::Grid => this.select_with_keys(key, modifiers, cx),
+                    "delete" => {
+                        if !this.in_trash() { this.trash_selected(window, cx); }
+                    }
+                    "f2" => {
                         if let Some(path) = this.selected_index.and_then(|i| this.entry_at(i)).map(|e| e.path.clone()) {
-                            if key == "f2" { this.begin_rename(path, window, cx); }
-                            else { this.confirm_trash(path, window, cx); }
+                            this.begin_rename(path, window, cx);
                         }
+                    }
+                    "a" if modifiers.control => {
+                        this.selection = this.filtered_indices.iter().map(|&i| this.entries[i].path.clone()).collect();
+                        this.selected_index = (!this.filtered_indices.is_empty()).then_some(0);
+                        cx.notify();
                     }
                     "c" | "x" if modifiers.control => {
-                        if let Some(entry) = this.selected_index.and_then(|i| this.entry_at(i)) {
-                            this.file_clipboard = Some((entry.path.clone(), key == "x"));
-                        }
+                        this.copy_selection(key == "x", cx);
                     }
                     "v" if modifiers.control => {
-                        if let Some((path, cut)) = this.file_clipboard.clone() {
-                            this.transfer_files(vec![path], this.current_path.clone(), cut, window, cx);
-                        }
+                        this.paste_selection(window, cx);
                     }
+                    "space" => this.open_quick_look(cx),
                     "r" if modifiers.control => this.refresh(cx),
                     "n" if modifiers.control && modifiers.shift => this.create_new_folder(cx),
                     "i" if modifiers.control => this.toggle_inspector(cx),
@@ -4948,6 +5082,7 @@ impl Render for MainWindow {
                     }
                     "escape" => {
                         this.selected_index = None;
+                        this.selection.clear();
                         this.show_settings_modal = false;
                         this.show_filter_menu = false;
                         this.show_more_menu = false;
@@ -4988,9 +5123,32 @@ impl Render for MainWindow {
                             .flex_col()
                             .overflow_hidden()
                             .child(toolbar)
+                            .child(self.render_tabs(&theme, cx))
+                            .when(self.in_trash(), |panel| panel.child(
+                                div().h(px(38.)).flex_shrink_0().px_3().flex().items_center().gap_2()
+                                    .child(theme_button("restore-trash", ButtonLook::Secondary, &theme).child("Restore Selected")
+                                        .on_click(cx.listener(|this, _, window, cx| this.restore_selected(window, cx))))
+                                    .child(theme_button("empty-trash", ButtonLook::Ghost, &theme).child("Empty Trash…")
+                                        .on_click(cx.listener(|this, _, window, cx| this.empty_trash(window, cx))))
+                            ))
                             .child(content_panel),
                     ),
             )
+            .child({
+                let selection_box = self.selection_box;
+                gpui::canvas(|_, _, _| {}, move |_, _, window, _| {
+                    if let Some((start, end)) = selection_box {
+                        let bounds = gpui::Bounds::from_corners(
+                            gpui::point(start.x.min(end.x), start.y.min(end.y)),
+                            gpui::point(start.x.max(end.x), start.y.max(end.y)),
+                        );
+                        window.paint_quad(gpui::fill(bounds, theme.selection));
+                    }
+                }).absolute().inset_0()
+            })
+            .children(self.render_operation(&theme, cx))
+            .children(self.render_quick_look(&theme, cx))
+            .children(self.render_server(&theme, cx))
             .children(self.render_context_menu(window, cx))
             .when(self.show_filter_menu, |d| {
                 d.child(self.render_filter_popover(&theme, cx))
