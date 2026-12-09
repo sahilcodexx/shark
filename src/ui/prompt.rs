@@ -103,7 +103,7 @@ impl Render for SharkPrompt {
                             .child(detail)
                     }))
                     .child(
-                        div().flex().justify_end().gap_2().children(
+                        div().flex().flex_wrap().justify_end().gap_2().children(
                             self.buttons
                                 .iter()
                                 .enumerate()
