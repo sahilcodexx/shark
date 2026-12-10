@@ -1,32 +1,105 @@
-# Browser tools
+# Browser tools and workflows
 
-Open **Tools** beside the tabs for these actions. They use the existing theme and file-operation controls.
+This guide describes the current UI. Default shortcuts can be changed through Settings for supported browser commands; the [README](../README.md) has the default shortcut table.
 
-- **Split View** (`Ctrl+D`): browse two folders side by side. Click a pane to make it active; drag selected files to the other pane or one of its folders. The highlighted border marks the active pane.
-- **Bulk Rename**: select files and press `F2`, or choose Bulk Rename in Tools. Preview find/replace, prefixes and optional numbering before applying. Existing destinations are rejected. `Ctrl+Z` undoes a completed rename.
-- **Search Filters** (`Ctrl+Shift+H`): recursively search the current folder using name words and optional expressions such as `report ext:pdf min:500KB max:10MB after:2026-01-01 before:2027-01-01`. Sizes use binary units; dates use UTC, with an inclusive start and exclusive end. **Save & Search** adds the expression and starting folder to Tools; the adjacent × removes it. Clear filters or press Escape to return to normal browsing.
-- **Calculate Folder Sizes**: calculate directory contents in the background, show their sizes in the active pane, and include them when sorting by size. Navigating away cancels the calculation. Symbolic links are not traversed.
-- **Find Duplicates**: compare SHA-256 hashes of same-size files in the current folder and subfolders. Review groups and explicitly select files to move to Trash. Nothing is selected automatically; symlinks and additional hard links to the same inode are excluded. Cancel closes an active scan.
-- **Pinned folders**: use the + beside Pinned to add the current directory, or drop a folder onto the pin area. Drag pinned rows to reorder them; × removes a pin. Drop files on a pin to transfer them into that directory.
-- **Permissions**: open Properties (`Ctrl+I`) and edit owner/group/others read, write and execute flags. Changes apply only after **Apply Permissions**, subject to your Linux permissions. Links are rejected to avoid changing their targets accidentally.
-- **Session restore**: tabs, active tab, scroll positions, split folder and active pane are saved automatically. A normal launch restores them; launching with an explicit directory opens that directory instead. Missing saved directories are skipped. Navigation history and selections are not persisted across app restarts.
+## Navigation, tabs and split view
 
-## Everyday browsing
+Use the location pill or `Ctrl+L` to edit a folder path. Back/forward and parent actions use the current tab's live navigation history. `Enter` opens a selected directory or launches a selected file with its desktop application.
 
-- **Folder preferences**: view mode, sorting direction, folders-first and icon zoom are saved for each directory. Reopening a directory restores its saved choices.
-- **Drag across tabs**: hold a file over another tab for half a second to switch there without dropping it. Keep holding and drop onto the folder view or one of its folders.
-- **Transfer queue**: paste or drop while a job is running to queue another transfer. The progress card shows the queued count, bytes, rate and estimated remaining seconds. A failure or cancellation holds the queue. **Retry Failed** retries only failed or unattempted sources, **Start Next** continues queued work, and **Clear Queue** removes pending jobs. Completed items are retained. Dismissing the card continues the queue. The queue lasts for the current app session; it is not a persistent job scheduler.
-- **Open With**: right-click a file, choose Open With, type to filter compatible installed apps, select one, and Open. **Always use for…** saves a desktop-wide MIME association. Discovery uses standard XDG desktop files; direct launch requires the `gio` command and association changes require `xdg-mime`. **Desktop Chooser** keeps the portal chooser available when these tools or a compatible entry are missing.
-- **Trash**: Restore Selected returns files to their original locations without overwriting existing files. Empty Trash asks before permanent deletion. Grid and list views show deletion dates; list rows also show original locations. Unknown dates are labelled rather than guessed.
-- **Storage**: Tools → Storage reads capacity for the filesystem containing the current folder and analyzes it in the background. A dithered bar shows measured categories, unclassified/overhead space, reserved blocks and available space. Hover a segment for its size or select a category to review its 30 largest readable files. Browse Volume opens the mount root; Review User Caches opens the cache folder for manual review. Stop Scan preserves partial results; Rescan starts over. Classification is an estimate from filenames and locations, while capacity comes from the filesystem. Scanning counts allocated blocks, deduplicates hard links, skips symbolic links and other mounted devices, and reports inaccessible entries. A first scan of a large volume can take time; closing the panel cancels it. No files are removed automatically.
-- **Settings → Accessibility & Shortcuts**: reduce motion, increase contrast, and change file-name text size from 11 to 24 px. Keyboard Shortcuts can filter commands, capture new bindings, reject conflicts, and restore defaults. Bindings affect browser commands; text editing retains its normal keys. Some alternate built-in keys are reserved. Tab and Shift+Tab reach shared buttons, with a visible focus outline and Enter/Space activation.
+`Ctrl+T` opens a tab, `Ctrl+W` closes it, and `Ctrl+Tab` / `Ctrl+Shift+Tab` cycle tabs. While dragging, hold over another tab for half a second to switch without dropping. Drop onto the target view or folder to transfer the payload.
 
-New panels contain keyboard focus until closed. Screen-reader behavior and compositor-specific desktop integrations still require testing on the target desktop.
+Tools → Split View, or `Ctrl+D`, opens a second pane. Click a pane to activate it; its highlighted border identifies the pane receiving browser commands. Drag selected files between panes or onto folder destinations. Desktop drag interoperability still depends on the backend and source application.
 
-## Devices and fixed folders
+## Selection and transfers
 
-The mounted root filesystem appears as **System (device-name)** and opens directly at `/`. Devices show capacity and mount status. A newly mounted device opens its mount folder automatically; failures are shown in the operation card. Mount/eject requests time out after 60 seconds and can be cancelled. Critical system mounts have no eject control.
+- Click selects an item; Ctrl-click toggles it and Shift-click selects a range.
+- `Ctrl+A` selects all filtered items. Arrow keys move selection; dragging empty space draws a selection box.
+- `Ctrl+C`, `Ctrl+X`, and `Ctrl+V` copy, cut, and paste selected paths.
+- Internal drops move by default; holding Ctrl selects copy. External path drops use copy handling.
+- Conflicts offer Keep Both, Replace, Skip, and Cancel.
 
-Documents, Downloads, Pictures, Music and Videos are fixed sidebar entries when their XDG directories exist. They cannot be unpinned. Additional custom pins are saved in the configuration and can be removed or reordered.
+A transfer requested while a job is busy is queued. The operation card shows measured bytes/items, average rate and estimated remaining seconds once totals are known. Preparing work has no invented completion percentage.
 
-The storage texture uses the dependency-free [dither-core engine](https://github.com/DeepanshuMishraa/dither-kit-rs), pinned to revision `377b7203d4df63942dd535a4af8a5f8076f1d40d`. Shark paints its pixel grids using its existing GPUI backend; it does not add GPUI Kit or a second UI runtime.
+A transfer failure/cancellation holds the queue. Retry Failed retries only failed or unattempted sources; Start Next continues queued work and Clear Queue removes pending requests. Completed results are kept. Dismissing a completed/failed card discards its retry state and allows pending work to continue.
+
+`Ctrl+Z` undoes supported completed moves, renames and Trash actions in this session. Changed items or occupied original locations can block reversal. Redo and persistent undo/queue recovery are not implemented.
+
+## Rename and folder creation
+
+`Ctrl+Shift+N` creates a folder through the existing name-entry workflow. `F2` renames one selected item; with multiple items it opens Bulk Rename. Tools → Bulk Rename also opens the batch tool when a selection exists.
+
+Bulk Rename previews find/replace, a prefix, and optional starting numbering. Existing or duplicate destinations are rejected. Review the preview before Rename; errors retain the dialog. The batch attempts rollback on a later failure and reports locations it could not restore. Cyclic renames and non-Unicode names are outside the current bulk editor's supported cases.
+
+An empty-file creation helper exists in the backend, but there is no documented New File UI action.
+
+## Search and saved searches
+
+`Ctrl+F` opens recursive filename search from the current folder. Results stream as the tree is visited. Use arrows and Enter to open a result, or Escape to close the palette. Hidden results follow the current UI filter. This is filename search, not content indexing.
+
+Tools → Search Filters, or `Ctrl+Shift+H`, accepts name words and optional expressions:
+
+```text
+report ext:pdf min:500KB max:10MB after:2026-01-01 before:2027-01-01
+```
+
+Name words are combined; `ext:png,jpg` accepts multiple extensions. Sizes use binary units. Dates use UTC with an inclusive start and exclusive end. Search includes the selected starting directory and its subfolders.
+
+Save & Search stores the expression and starting folder in Tools. The adjacent × removes a saved search. Clear filters or Escape returns from the advanced result view to normal browsing. Unreadable portions of a tree can limit results.
+
+## Sidebar and volumes
+
+Existing XDG Documents, Downloads, Pictures, Music and Videos directories are fixed entries without remove buttons. Use + beside Pinned to save the current directory as a custom pin, or drop a folder on the pin area. Custom pins can be reordered by dragging and removed with ×. Drop files onto a pin to transfer them into its directory.
+
+Custom pins are saved in the configuration and survive normal restart. Fixed folders are resolved from XDG locations rather than depending on those custom records. Tags are stored by path; they are not inode-following filesystem labels.
+
+Devices & Network uses `lsblk` for discovery. Each volume shows capacity and mount state. A mounted root volume appears as System (device-name) and opens `/` directly. Unmounted devices request mounting and open their discovered mount location after success. Mount/eject tools have a 60-second timeout and cancellation; system-critical mounts have no eject control.
+
+Refresh Devices rescans the list. Authentication and desktop services can still prevent mounting. Connect to Server supports the implemented SMB/SFTP workflow through `gio`/GVFS; include the username in the URI when supplying a password.
+
+## Properties, permissions and previews
+
+`Ctrl+I` opens Properties for the selected item or applicable current location. It shows available size/type/date/location/permission information; Copy Path copies the location. Close it with its close button or Escape.
+
+Owner, group and others read/write/execute flags are editable through Apply Permissions, subject to Linux authorization. The permission helper rejects symbolic links to avoid accidentally changing their targets. Permission edits are not part of general undo.
+
+Space opens Quick Look for supported image/text content and helper-generated PDF/video previews. Use the desktop application for full playback or document interaction. Missing helpers and unsupported formats are reported rather than replaced with fake previews.
+
+Right-click Open With lists compatible installed applications. Type to filter, select an app and Open. Always use for… explicitly saves a desktop-wide MIME default. Discovery/association use `xdg-mime`; direct launch uses `gio`. Desktop Chooser retains the portal fallback.
+
+## Trash and archives
+
+Delete moves selected items to the XDG data Trash. Shift+Delete requests permanent deletion with confirmation. Trash offers Restore Selected and Empty Trash; emptying permanently deletes contents and clears undo history. List rows show original locations, and grid/list views show available deletion dates. Missing dates are labelled Unknown.
+
+Restore returns an item to its recorded original location without silently replacing an occupied destination. This implementation does not guarantee every per-volume desktop Trash convention.
+
+Right-click Compress to ZIP or Extract Archive invokes the staged archive workflow. It requires `bsdtar`. Integrated browsing inside archives is not implemented.
+
+## Folder sizes, duplicates and storage
+
+### Folder sizes
+
+Tools → Calculate Folder Sizes runs background traversal for directories in the active view and includes measured values when sorting by size. Navigation cancels that work. Symbolic links are skipped. These are logical content sizes, distinct from allocated blocks in Storage.
+
+### Duplicate review
+
+Tools → Find Duplicates compares same-size file contents using streamed SHA-256 hashes. It skips symlinks and additional hard links to the same inode, and checks for changes during reading. Review the groups and explicitly choose files before moving them to Trash. Nothing is automatically selected. Closing an active scan cancels it; files can still change after the comparison.
+
+### Storage
+
+Tools → Storage reads capacity for the filesystem containing the current folder and analyzes that volume in the background. Used, available and reserved capacity come from the filesystem. Categories are estimates based on allocated file blocks, names and locations.
+
+Hover the dithered bar for a segment's size, or select a category to review its 30 largest readable files. Selecting a file row opens its containing folder. Browse Volume opens the mount root; Review User Caches opens the cache directory for manual review. No files are removed automatically.
+
+Stop Scan preserves partial results; Rescan starts over. Closing the panel cancels its scan. Unclassified space can include unreadable data, unscanned files and filesystem overhead. Links and other mounted devices are skipped, hard links are deduplicated, and unreadable entries are counted. Compression, shared extents, snapshots and concurrent changes can affect accounting.
+
+The map uses the pinned `dither-core` engine through Shark's existing renderer. Texture tiles are prepared on a worker and reused as GPU images. Segment widths use stable, retargetable springs instead of snapping to each scan update. Reduced Motion uses final widths and settled springs stop requesting extra animation frames. A first scan of a large volume can still take time; a smoother bar does not make the traversal instantaneous.
+
+## Settings and persistence
+
+Settings → Accessibility & Shortcuts provides reduced motion, high contrast, file-name text sizing from 11–24 px, and a searchable shortcut editor. Choose a command, press its new binding, or Restore Defaults. Conflicting bindings and reserved alternate keys are rejected. Browser command remapping does not replace normal text-editing behavior.
+
+Shared buttons support visible keyboard focus and Enter/Space activation. New utility panels keep focus inside while open. Screen-reader behavior and legacy-overlay coverage still need broader verification.
+
+View mode, sorting direction, folders-first and icon zoom are saved per directory. Normal startup restores valid tabs, active tab, scroll positions, split folder and active pane. An explicit folder argument starts there instead. Navigation history, selection, pending transfers and undo records are not restored after process exit.
+
+Settings → Check for Updates supports the Linux x86-64 AppImage. It verifies the published update before replacing the writable image; reopen Shark to use it. It does not install a system package or register desktop launchers. See the [README](../README.md) for packaging and runtime tools.

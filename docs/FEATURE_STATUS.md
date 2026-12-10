@@ -1,22 +1,38 @@
-# File manager feature status
+# Feature status
 
-Shark uses Rust and GPUI with Linux Wayland and X11 backends.
+This describes the current Rust/GPUI code, not complete parity with another file manager. The [requirements](REQUIREMENTS.md) distinguish product expectations from measured results.
 
-| Area | Current implementation | Remaining verification |
+| Area | Current implementation | Limits or remaining verification |
 | --- | --- | --- |
-| Appearance | System light/dark appearance, translucent surfaces, themed prompts | GNOME, KDE and XFCE compositor coverage |
-| Browsing | Virtualized grid/list, editable paths, history, tabs, split view, session and scroll restore | Very large directory benchmarks |
-| File operations | Copy, cut, paste, rename, bulk rename with preview, trash, permanent delete, undo, drag and drop | Cross-filesystem recovery and desktop drag interoperability |
-| Search | Recursive filename search, expression filters by extension/size/date, saved searches | Optional indexing is not implemented |
-| Sidebar | Reorderable pins, local locations, trash, tags and drives | Mount/eject and remote desktop integration coverage |
-| Metadata | Properties, permission editing, background folder sizes, thumbnail previews | Thumbnail format coverage |
-| Tools | Content duplicate comparison with explicit manual selection before trashing | Large-tree memory and throughput benchmarks |
-| Performance | Incremental scanning, cached directories and virtualized views | Reproducible RAM and packaged startup measurements |
+| Browsing | Virtualized grid/list, editable location, history, tabs, split view, session/scroll restore | Large-directory memory and navigation benchmarks |
+| Preferences | Global settings, per-folder view/sort/zoom, saved searches and editable browser shortcuts | Broader shortcut/focus coverage and malformed-config recovery UX |
+| Sidebar | Fixed existing XDG folders, persistent custom pins, tags, local locations and device discovery | Tags are path-keyed; remote/mount desktop coverage remains limited |
+| Volumes | Mounted system volume is visible and opens directly; new mounts open their location; bounded mount/eject requests | Real authorization, disconnection and compositor combinations need testing |
+| File actions | Copy/cut/paste, rename, bulk rename preview, new folder, Trash, permanent deletion and supported session-local undo | No redo or persistent undo; empty-file creation is a backend helper |
+| Transfers | Measured progress, conflict choices, cancellation, queued requests and failed-source retry | No durable queue/crash journal; broader cross-filesystem recovery tests needed |
+| Search | Recursive filename search, extension/size/date expressions and saved searches | No content search, database or indexing daemon |
+| Previews | Lazy thumbnails, AppImage icon lookup and Quick Look | Format/helper availability and large-file behavior vary |
+| Metadata | Properties, permission edits and background folder sizes | Full owner/group display and filesystem metadata coverage are not guaranteed |
+| Tools | Archive creation/extraction, explicit duplicate review and desktop-assisted network access | No integrated archive browsing; helper/backend availability varies |
+| Storage | Real capacity, allocated-byte category scan, review of largest files, stop/rescan, cached dither textures and retargetable width springs | Categories are estimates; full scans can take time; unusual allocation semantics need testing |
+| Appearance | System/explicit themes, translucent surfaces, themed prompts, high contrast and reduced motion | Native blur depends on compositor; full accessibility audit outstanding |
+| Distribution | Local and CI x86-64 AppImage packaging, supported in-app update path | No universal distro/icon/driver certification; no generic system-package updater |
+| Performance | Incremental work, directory caching, virtualized views and texture reuse | Startup/RAM/package-size and real-monitor FPS claims remain unbenchmarked |
 
-See [browser tools and shortcuts](BROWSER_TOOLS.md) for the new controls and limits.
+## Automated checks
 
-## Verification
+```sh
+cargo test --locked
+# After dependency caching:
+cargo test --locked --offline
+```
 
-Run `cargo test --locked --offline` for backend and configuration checks. The bookmark test runs in its own temporary config directory.
+Tests cover configuration compatibility, navigation, models, operations, scanning, archive validation, update integrity, storage accounting, mount-root parsing, timeout handling, texture reuse and spring-width properties. Test counts and timings change with the code; use the test output rather than a hard-coded benchmark in the README.
 
-Desktop checks should launch Shark with isolated `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_CACHE_HOME` directories and disposable files. The current UI was checked under X11 for bulk rename and undo, split-pane batch transfer and undo, pin reordering, saved searches, duplicate review, calculated sizes, permission application, and tab/scroll restoration after restart. Wayland compositor behavior and large real-world datasets still need broader testing.
+The bookmark persistence test launches an isolated child with a temporary config directory. Desktop/file-operation tests must still use disposable files and an isolated HOME and XDG directories; do not use normal user Trash or configuration as fixtures.
+
+## Desktop checks and gaps
+
+Previous X11 checks exercised bulk rename/undo, split-pane batch transfers, pin persistence/reordering, session restoration, filtered searches, app launch/default selection in an isolated configuration, shortcut remapping, permission application, Trash restore, mounted-root navigation, storage cancellation/category review, and light/dark rendering.
+
+Headless/software-rendered checks do not establish smoothness on real GPUs or monitor refresh rates. Wayland behavior, real mount authentication, screen readers, unusual filesystems, cold packaged startup and sustained large-tree workloads remain separate verification tasks. No complete cross-distribution support matrix has been established.
