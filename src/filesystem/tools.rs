@@ -1,0 +1,389 @@
+//! Bounded-memory folder tools shared by the browser UI.
+use super::jobs::rename_no_replace;
+use crate::models::FileEntry;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{self, Read},
+    os::unix::{
+        fs::{MetadataExt, OpenOptionsExt},
+        io::AsRawFd,
+    },
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+#[derive(Clone, Default)]
+pub struct Search {
+    pub words: Vec<String>,
+    pub extensions: Vec<String>,
+    pub min: Option<u64>,
+    pub max: Option<u64>,
+    pub after: Option<std::time::SystemTime>,
+    pub before: Option<std::time::SystemTime>,
+}
+
+impl Search {
+    pub fn parse(query: &str) -> Result<Self, String> {
+        let mut search = Self::default();
+        for token in query.split_whitespace() {
+            if let Some(value) = token.strip_prefix("ext:") {
+                search.extensions = value
+                    .split(',')
+                    .map(|s| s.trim_start_matches('.').to_lowercase())
+                    .collect();
+                if search.extensions.iter().any(String::is_empty) {
+                    return Err("Enter an extension after ext:".into());
+                }
+            } else if let Some(value) = token.strip_prefix("min:") {
+                search.min = Some(parse_size(value)?);
+            } else if let Some(value) = token.strip_prefix("max:") {
+                search.max = Some(parse_size(value)?);
+            } else if let Some(value) = token.strip_prefix("after:") {
+                search.after = Some(parse_date(value)?);
+            } else if let Some(value) = token.strip_prefix("before:") {
+                search.before = Some(parse_date(value)?);
+            } else {
+                search.words.push(token.to_lowercase());
+            }
+        }
+        if search
+            .min
+            .zip(search.max)
+            .is_some_and(|(min, max)| min > max)
+        {
+            return Err("Minimum size must be smaller than maximum size".into());
+        }
+        if search.after.zip(search.before).is_some_and(|(a, b)| a > b) {
+            return Err("The start date must precede the end date".into());
+        }
+        Ok(search)
+    }
+
+    pub fn matches(&self, entry: &FileEntry) -> bool {
+        self.words
+            .iter()
+            .all(|word| entry.name_lower.contains(word))
+            && (self.extensions.is_empty()
+                || entry.path.extension().is_some_and(|extension| {
+                    self.extensions
+                        .iter()
+                        .any(|expected| extension.to_string_lossy().eq_ignore_ascii_case(expected))
+                }))
+            && self
+                .min
+                .is_none_or(|min| !entry.is_directory && entry.size >= min)
+            && self
+                .max
+                .is_none_or(|max| !entry.is_directory && entry.size <= max)
+            && self
+                .after
+                .is_none_or(|date| entry.modified.is_some_and(|time| time >= date))
+            && self
+                .before
+                .is_none_or(|date| entry.modified.is_some_and(|time| time < date))
+    }
+}
+
+fn parse_size(value: &str) -> Result<u64, String> {
+    let value = value.to_ascii_lowercase();
+    let end = value
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(value.len());
+    let multiplier = match &value[end..] {
+        "" | "b" => 1,
+        "k" | "kb" | "kib" => 1024,
+        "m" | "mb" | "mib" => 1024 * 1024,
+        "g" | "gb" | "gib" => 1024 * 1024 * 1024,
+        _ => return Err("Use sizes such as 500KB or 2MB".into()),
+    };
+    value[..end]
+        .parse::<u64>()
+        .ok()
+        .and_then(|n| n.checked_mul(multiplier))
+        .ok_or_else(|| "Enter a whole size such as 500KB".into())
+}
+
+fn parse_date(value: &str) -> Result<std::time::SystemTime, String> {
+    let date = chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d")
+        .map_err(|_| "Use dates in YYYY-MM-DD format")?;
+    let time = date
+        .and_hms_opt(0, 0, 0)
+        .ok_or("Date is outside the supported range")?
+        .and_utc();
+    Ok(time.into())
+}
+
+pub fn rename_plan(
+    paths: &[PathBuf],
+    find: &str,
+    replace: &str,
+    prefix: &str,
+    start: &str,
+) -> Result<Vec<(PathBuf, PathBuf)>, String> {
+    let number = if start.is_empty() {
+        None
+    } else {
+        Some(
+            start
+                .parse::<u64>()
+                .map_err(|_| "Numbering must start with a whole number")?,
+        )
+    };
+    let mut targets = std::collections::BTreeSet::new();
+    let mut plan = Vec::new();
+    for (index, path) in paths.iter().enumerate() {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("A selected filename is not valid Unicode")?;
+        let name = if find.is_empty() {
+            name.to_owned()
+        } else {
+            name.replace(find, replace)
+        };
+        let name = if let Some(start) = number {
+            let name = Path::new(&name);
+            let stem = name.file_stem().unwrap_or_default().to_string_lossy();
+            let ext = name
+                .extension()
+                .map(|e| format!(".{}", e.to_string_lossy()))
+                .unwrap_or_default();
+            format!(
+                "{prefix}{stem} {}{ext}",
+                start
+                    .checked_add(index as u64)
+                    .ok_or("Numbering is too large")?
+            )
+        } else {
+            format!("{prefix}{name}")
+        };
+        if name.is_empty() || matches!(name.as_str(), "." | "..") || name.contains(['/', '\0']) {
+            return Err("A new filename contains a slash or is empty".into());
+        }
+        let target = path.with_file_name(name);
+        if !targets.insert(target.clone()) || (target != *path && target.symlink_metadata().is_ok())
+        {
+            return Err(format!(
+                "{} already exists or would be created twice",
+                target.display()
+            ));
+        }
+        if target != *path {
+            plan.push((path.clone(), target));
+        }
+    }
+    Ok(plan)
+}
+
+pub fn rename_batch(
+    plan: Vec<(PathBuf, PathBuf)>,
+    cancel: &AtomicBool,
+) -> Result<Vec<super::jobs::Undo>, String> {
+    let mut completed: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for (source, target) in &plan {
+        let result = if cancel.load(Ordering::Relaxed) {
+            Err(io::Error::new(io::ErrorKind::Interrupted, "Cancelled"))
+        } else {
+            rename_no_replace(source, target)
+        };
+        if let Err(error) = result {
+            let mut failed = Vec::new();
+            for (from, to) in completed.iter().rev() {
+                if rename_no_replace(to, from).is_err() {
+                    failed.push(to.display().to_string());
+                }
+            }
+            return Err(if failed.is_empty() {
+                error.to_string()
+            } else {
+                format!(
+                    "{error}. Some renamed items remain at {}",
+                    failed.join(", ")
+                )
+            });
+        }
+        completed.push((source.clone(), target.clone()));
+    }
+    completed
+        .into_iter()
+        .map(|(from, to)| super::jobs::record_move(from, to).map_err(|e| e.to_string()))
+        .collect()
+}
+
+pub struct Duplicates {
+    pub groups: Vec<Vec<PathBuf>>,
+    pub unreadable: usize,
+}
+
+pub fn duplicates(root: &Path, cancel: &AtomicBool) -> Result<Duplicates, String> {
+    let mut sizes = BTreeMap::<u64, Vec<PathBuf>>::new();
+    let mut pending = vec![root.to_owned()];
+    let mut unreadable = 0;
+    while let Some(directory) = pending.pop() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Cancelled".into());
+        }
+        let Ok(entries) = fs::read_dir(directory) else {
+            unreadable += 1;
+            continue;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                unreadable += 1;
+                continue;
+            };
+            let Ok(meta) = entry.metadata() else {
+                unreadable += 1;
+                continue;
+            };
+            if meta.is_dir() {
+                pending.push(entry.path());
+            } else if meta.is_file() {
+                sizes.entry(meta.len()).or_default().push(entry.path());
+            }
+        }
+    }
+    let mut groups = Vec::new();
+    for paths in sizes.into_values().filter(|paths| paths.len() > 1) {
+        let mut hashes = BTreeMap::<Vec<u8>, Vec<PathBuf>>::new();
+        let mut inodes = std::collections::BTreeSet::new();
+        for path in paths {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Cancelled".into());
+            }
+            let digest = (|| -> io::Result<Option<Vec<u8>>> {
+                let mut file = fs::OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                    .open(&path)?;
+                let before = file.metadata()?;
+                if !before.is_file() || !inodes.insert((before.dev(), before.ino())) {
+                    return Ok(None);
+                }
+                let mut hash = Sha256::new();
+                let mut buffer = [0; 128 * 1024];
+                loop {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err(io::Error::new(io::ErrorKind::Interrupted, "Cancelled"));
+                    }
+                    let n = file.read(&mut buffer)?;
+                    if n == 0 {
+                        break;
+                    }
+                    hash.update(&buffer[..n]);
+                }
+                let after = file.metadata()?;
+                if before.len() != after.len()
+                    || before.mtime() != after.mtime()
+                    || before.mtime_nsec() != after.mtime_nsec()
+                {
+                    return Err(io::Error::other("File changed during comparison"));
+                }
+                Ok(Some(hash.finalize().to_vec()))
+            })();
+            match digest {
+                Ok(Some(hash)) => hashes.entry(hash).or_default().push(path),
+                Ok(None) => {}
+                Err(_) => unreadable += 1,
+            }
+        }
+        groups.extend(hashes.into_values().filter(|paths| paths.len() > 1));
+    }
+    Ok(Duplicates { groups, unreadable })
+}
+
+pub fn chmod(path: &Path, permissions: u32) -> io::Result<()> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+        .open(path)?;
+    if file.metadata()?.file_type().is_symlink() {
+        return Err(io::Error::other(
+            "Edit permissions on the link target instead",
+        ));
+    }
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(
+        format!("/proc/self/fd/{}", file.as_raw_fd()),
+        fs::Permissions::from_mode(permissions & 0o7777),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn search_and_rename_validation() {
+        assert!(Search::parse("ext:png min:2MB max:1MB").is_err());
+        assert!(Search::parse("after:no-date").is_err());
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("draft.txt");
+        fs::write(&source, b"abc").unwrap();
+        let entry = FileEntry::from_path(&source).unwrap();
+        assert!(
+            Search::parse("draft ext:txt min:2")
+                .unwrap()
+                .matches(&entry)
+        );
+        assert!(!Search::parse("ext:png").unwrap().matches(&entry));
+        let plan = rename_plan(&[source.clone()], "draft", "report", "", "1").unwrap();
+        let to = plan[0].1.clone();
+        let undo = rename_batch(plan, &AtomicBool::new(false)).unwrap();
+        assert_eq!(to.file_name().unwrap(), "report 1.txt");
+        super::super::jobs::undo(&undo[0], &AtomicBool::new(false)).unwrap();
+        assert!(source.is_file());
+        assert!(rename_plan(&[source], "draft", "../bad", "", "").is_err());
+    }
+
+    #[test]
+    fn duplicate_content_and_symlink_safety() {
+        let temp = tempfile::tempdir().unwrap();
+        for name in ["a", "b"] {
+            fs::write(temp.path().join(name), b"same").unwrap();
+        }
+        fs::write(temp.path().join("c"), b"diff").unwrap();
+        std::os::unix::fs::symlink(temp.path(), temp.path().join("loop")).unwrap();
+        let result = duplicates(temp.path(), &AtomicBool::new(false)).unwrap();
+        assert_eq!(result.groups.len(), 1);
+        assert_eq!(result.groups[0].len(), 2);
+        assert!(duplicates(temp.path(), &AtomicBool::new(true)).is_err());
+    }
+    #[test]
+    fn permissions_edit_keeps_link_targets_safe() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("file");
+        fs::write(&file, b"data").unwrap();
+        chmod(&file, 0o640).unwrap();
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o640);
+        let link = temp.path().join("link");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(chmod(&link, 0o777).is_err());
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o640);
+    }
+
+    #[test]
+    fn bulk_rename_rolls_back_when_a_destination_appears() {
+        let temp = tempfile::tempdir().unwrap();
+        let a = temp.path().join("a");
+        let b = temp.path().join("b");
+        let ta = temp.path().join("renamed-a");
+        let tb = temp.path().join("renamed-b");
+        fs::write(&a, b"a").unwrap();
+        fs::write(&b, b"b").unwrap();
+        fs::write(&tb, b"occupied").unwrap();
+        assert!(
+            rename_batch(
+                vec![(a.clone(), ta.clone()), (b.clone(), tb.clone())],
+                &AtomicBool::new(false)
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read(&a).unwrap(), b"a");
+        assert_eq!(fs::read(&b).unwrap(), b"b");
+        assert_eq!(fs::read(tb).unwrap(), b"occupied");
+        assert!(!ta.exists());
+    }
+}

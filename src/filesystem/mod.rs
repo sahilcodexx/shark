@@ -6,6 +6,7 @@ pub mod metadata;
 pub mod monitor;
 pub mod operations;
 pub mod desktop;
+pub mod tools;
 pub mod jobs;
 pub mod scanner;
 
