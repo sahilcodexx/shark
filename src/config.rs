@@ -38,6 +38,19 @@ pub enum SizeFilter {
     Large,  // > 100 MB
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionTab {
+    pub path: PathBuf,
+    #[serde(default)]
+    pub scroll_y: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedSearch {
+    pub root: PathBuf,
+    pub query: String,
+}
+
 /// Application configuration settings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
@@ -78,6 +91,16 @@ pub struct Config {
     pub font_size: f32,
     #[serde(default = "default_zoom")]
     pub zoom: f32,
+    #[serde(default)]
+    pub session_tabs: Vec<SessionTab>,
+    #[serde(default)]
+    pub active_tab: usize,
+    #[serde(default)]
+    pub split_path: Option<PathBuf>,
+    #[serde(default)]
+    pub active_on_right: bool,
+    #[serde(default)]
+    pub saved_searches: Vec<SavedSearch>,
 }
 
 fn default_folders_first() -> bool {
@@ -132,6 +155,11 @@ impl Default for Config {
             theme: "system".to_string(),
             font_size: 14.0,
             zoom: default_zoom(),
+            session_tabs: Vec::new(),
+            active_tab: 0,
+            split_path: None,
+            active_on_right: false,
+            saved_searches: Vec::new(),
         }
     }
 }
@@ -150,9 +178,10 @@ impl Config {
         let path = Self::config_path();
         if path.exists()
             && let Ok(content) = std::fs::read_to_string(&path)
-                && let Ok(config) = serde_json::from_str::<Config>(&content) {
-                    return config;
-                }
+            && let Ok(config) = serde_json::from_str::<Config>(&content)
+        {
+            return config;
+        }
         Self::default()
     }
 
@@ -162,17 +191,30 @@ impl Config {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(path, json);
+        if let Ok(json) = serde_json::to_vec_pretty(self) {
+            use std::io::Write;
+            if let Some(parent) = path.parent() {
+                if let Ok(mut file) = tempfile::NamedTempFile::new_in(parent) {
+                    if file
+                        .write_all(&json)
+                        .and_then(|_| file.as_file().sync_all())
+                        .is_ok()
+                    {
+                        let _ = file.persist(path);
+                    }
+                }
+            }
         }
     }
 
     /// Get current starting directory (fallback to user home).
     pub fn current_directory(&self) -> PathBuf {
         if let Some(ref dir) = self.last_directory
-            && dir.exists() && dir.is_dir() {
-                return dir.clone();
-            }
+            && dir.exists()
+            && dir.is_dir()
+        {
+            return dir.clone();
+        }
         dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"))
     }
 
