@@ -149,7 +149,9 @@ impl MainWindow {
         self.navigate_to(path, cx);
         self.history = history;
         self.selection = selection;
+        self.pending_scroll = Some(f32::from(scroll.0.borrow().base_handle.offset().y));
         self.scroll_handle = scroll;
+        self.schedule_session_save(cx);
         cx.notify();
     }
 
@@ -173,7 +175,9 @@ impl MainWindow {
         self.navigate_to(path, cx);
         self.history = history;
         self.selection = selection;
+        self.pending_scroll = Some(f32::from(scroll.0.borrow().base_handle.offset().y));
         self.scroll_handle = scroll;
+        self.schedule_session_save(cx);
     }
 
     pub(super) fn render_tabs(
@@ -251,6 +255,8 @@ impl MainWindow {
             .child(icon_button("new-tab", "add-01", false, true).on_click(
                 cx.listener(|this, _, _, cx| this.new_tab(this.current_path.clone(), cx)),
             ))
+            .child(theme_button("browser-tools", ButtonLook::Ghost, theme).child("Tools")
+                .on_click(cx.listener(|this,_,_,cx|{this.show_browser_tools=!this.show_browser_tools;cx.notify();})))
             .when(!self.undo_stack.is_empty(), |row| {
                 row.child(
                     theme_button("undo-file-operation", ButtonLook::Ghost, theme)

@@ -18,8 +18,10 @@ impl SharkApp {
 
         app.run(move |cx: &mut App| {
             cx.set_prompt_builder(crate::ui::prompt::render_prompt);
-            let config = Config::load();
+            let mut config = Config::load();
+            if folder.is_some() { config.session_tabs.clear(); config.split_path = None; }
             let initial_path = folder
+                .or_else(|| config.session_tabs.get(config.active_tab).filter(|tab| tab.path.is_dir()).map(|tab| tab.path.clone()))
                 .or_else(|| config.last_directory.clone())
                 .unwrap_or_else(|| dirs::home_dir().unwrap_or_else(|| PathBuf::from("/")));
 

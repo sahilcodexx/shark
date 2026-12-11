@@ -3,6 +3,9 @@
 #[path = "features.rs"]
 mod features;
 use features::{Tab, TaskState, QuickLook};
+#[path = "advanced.rs"]
+mod advanced;
+use advanced::{OtherPane, ToolDialog, ToolKind, DuplicateState};
 use std::collections::BTreeSet;
 use crate::filesystem::{jobs, desktop};
 
@@ -154,6 +157,19 @@ pub struct MainWindow {
     selection_anchor: Option<usize>,
     tabs: Vec<Tab>,
     active_tab: usize,
+    other_pane: Option<OtherPane>,
+    active_on_right: bool,
+    pinned: Vec<PathBuf>,
+    saved_searches: Vec<crate::config::SavedSearch>,
+    session_save: Option<gpui::Task<()>>,
+    pending_scroll: Option<f32>,
+    tool_dialog: Option<ToolDialog>,
+    show_browser_tools: bool,
+    duplicates: Option<DuplicateState>,
+    extended_search: Option<(String, crate::filesystem::tools::Search)>,
+    folder_sizes: std::collections::BTreeMap<PathBuf, Option<u64>>,
+    sizes_cancel: Arc<AtomicBool>,
+    permission_draft: Option<u32>,
     undo_stack: Vec<Vec<jobs::Undo>>,
     operation: Option<TaskState>,
     quick_look: Option<QuickLook>,
@@ -166,7 +182,8 @@ pub struct MainWindow {
     server_password_focus: bool,
     selection_box: Option<(gpui::Point<gpui::Pixels>, gpui::Point<gpui::Pixels>)>,
     selection_box_base: BTreeSet<PathBuf>,
-    row_bounds: std::collections::BTreeMap<PathBuf, gpui::Bounds<gpui::Pixels>>,
+    row_bounds: std::collections::BTreeMap<PathBuf, Vec<gpui::Bounds<gpui::Pixels>>>,
+    other_bounds: Option<gpui::Bounds<gpui::Pixels>>,
 
     context_menu: Option<(PathBuf, gpui::Point<gpui::Pixels>)>,
     tags: std::collections::BTreeMap<PathBuf, Vec<String>>,
@@ -229,6 +246,7 @@ impl MainWindow {
         cfg: crate::config::Config,
         cx: &mut Context<Self>,
     ) -> Self {
+        let restored_config = cfg.clone();
         let cancellable = Arc::new(AtomicBool::new(false));
         let history = NavigationHistory::new(initial_path.clone());
         let dir_cache = DirectoryCache::new();
@@ -267,8 +285,12 @@ impl MainWindow {
             selection: BTreeSet::new(), selection_anchor: None,
             tabs: vec![Tab { path: initial_path.clone(), history: NavigationHistory::new(initial_path.clone()), selection: BTreeSet::new(), scroll: UniformListScrollHandle::new() }],
             active_tab: 0, undo_stack: Vec::new(), operation: None, quick_look: None,
+            other_pane: None, active_on_right: false, pinned: cfg.bookmarks.clone(),
+            saved_searches: cfg.saved_searches.clone(), session_save: None, pending_scroll: None, tool_dialog: None, show_browser_tools: false, duplicates: None,
+            extended_search: None, folder_sizes: Default::default(), sizes_cancel: Arc::new(AtomicBool::new(false)),
+            permission_draft: None,
             drives: Vec::new(), drive_error: None, network_mounts: Vec::new(), trash_origins: Default::default(), server_input: None, server_password: String::new(), server_password_focus: false,
-            selection_box: None, selection_box_base: BTreeSet::new(), row_bounds: Default::default(),
+            selection_box: None, selection_box_base: BTreeSet::new(), row_bounds: Default::default(), other_bounds: None,
 
             context_menu: None,
             tags: cfg.tags,
@@ -331,6 +353,12 @@ impl MainWindow {
         };
 
         win.navigate_to(initial_path, cx);
+        win.restore_session(&restored_config, cx);
+        cx.on_release(|this, _| {
+            this.save_session();
+            this.scan_cancellable.store(true, Ordering::Relaxed);
+            this.sizes_cancel.store(true, Ordering::Relaxed);
+        }).detach();
         win.load_drives(cx);
         cx.spawn(async move |view, cx| {
             loop {
@@ -365,6 +393,11 @@ impl MainWindow {
     pub fn navigate_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         // Cancel any active directory scanner
         self.scan_cancellable.store(true, Ordering::Relaxed);
+        self.sizes_cancel.store(true, Ordering::Relaxed);
+        self.extended_search = None;
+        self.pending_scroll = None;
+        self.folder_sizes.clear();
+        self.schedule_session_save(cx);
         let new_cancellable = Arc::new(AtomicBool::new(false));
         self.scan_cancellable = new_cancellable.clone();
 
@@ -468,15 +501,20 @@ impl MainWindow {
                             win.entries.extend(batch);
                         }
                         if let Some((items, bytes)) = completed {
+                            if let Some(offset) = win.pending_scroll.take() {
+                                win.scroll_handle.0.borrow().base_handle.set_offset(gpui::point(px(0.), px(offset)));
+                            }
                             win.total_items = items;
                             win.total_bytes = bytes;
                             // Update directory cache
+                            if win.extended_search.is_none() {
                             win.dir_cache.insert(
                                 win.current_path.clone(),
                                 win.entries.clone(),
                                 items,
                                 bytes,
                             );
+                            }
                         }
                         win.sort_and_filter();
                         cx.notify();
@@ -500,12 +538,14 @@ impl MainWindow {
         self.type_filter != TypeFilter::All
             || self.date_filter != DateFilter::Any
             || self.size_filter != SizeFilter::Any
+            || self.extended_search.is_some()
     }
 
     pub fn reset_filters(&mut self, cx: &mut Context<Self>) {
         self.type_filter = TypeFilter::All;
         self.date_filter = DateFilter::Any;
         self.size_filter = SizeFilter::Any;
+        if self.extended_search.is_some() { self.refresh(cx); }
         self.filters_changed(cx);
     }
 
@@ -534,6 +574,7 @@ impl MainWindow {
             if !q.is_empty() && !e.name_lower.contains(&q) {
                 continue;
             }
+            if self.extended_search.as_ref().is_some_and(|(_, search)| !search.matches(e)) { continue; }
 
             if let Some(tag) = self.active_tag
                 && !self.tags.get(&e.path).is_some_and(|tags| tags.iter().any(|value| value == tag))
@@ -626,23 +667,29 @@ impl MainWindow {
             let a = &entries[a_idx];
             let b = &entries[b_idx];
 
-            if sort_folders_first && a.is_directory != b.is_directory {
-                return b.is_directory.cmp(&a.is_directory);
-            }
-
-            let cmp = match sort_by {
-                SortBy::Name => a.name_lower.cmp(&b.name_lower),
-                SortBy::Size => a.size.cmp(&b.size),
-                SortBy::Modified => a.modified.cmp(&b.modified),
-                SortBy::Type => a.content_type.cmp(b.content_type),
-            };
-
-            if reversed {
-                cmp.reverse()
-            } else {
-                cmp
-            }
+            Self::compare_browser_entries(a, b, sort_by, reversed, sort_folders_first, &self.folder_sizes)
         });
+    }
+
+    fn compare_browser_entries(
+        a: &FileEntry, b: &FileEntry, sort_by: SortBy, reversed: bool,
+        sort_folders_first: bool, sizes: &std::collections::BTreeMap<PathBuf, Option<u64>>,
+    ) -> std::cmp::Ordering {
+        if sort_folders_first && a.is_directory != b.is_directory {
+            return b.is_directory.cmp(&a.is_directory);
+        }
+        let cmp = match sort_by {
+            SortBy::Name => a.name_lower.cmp(&b.name_lower),
+            SortBy::Size => {
+                let size = |entry: &FileEntry| if entry.is_directory {
+                    sizes.get(&entry.path).copied().flatten().unwrap_or(0)
+                } else { entry.size };
+                size(a).cmp(&size(b))
+            }
+            SortBy::Modified => a.modified.cmp(&b.modified),
+            SortBy::Type => a.content_type.cmp(b.content_type),
+        };
+        if reversed { cmp.reverse() } else { cmp }
     }
 
     pub fn commit_path_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -708,6 +755,7 @@ impl MainWindow {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.dir_cache.invalidate(&self.current_path);
         self.navigate_to(self.current_path.clone(), cx);
+        self.refresh_other(cx);
     }
 
     pub fn open_selected(&mut self, cx: &mut Context<Self>) {
@@ -791,6 +839,7 @@ impl MainWindow {
 
     fn close_properties(&mut self) {
         self.show_inspector = false;
+        self.permission_draft = None;
         self.properties_entry = None;
         self.properties_cancel.store(true, Ordering::Relaxed);
     }
@@ -843,6 +892,7 @@ impl MainWindow {
         config.font_size = self.font_size;
         config.zoom = self.zoom;
         config.background_mode = self.background_mode.clone();
+        self.write_session(&mut config);
         config.save();
     }
 
@@ -2311,6 +2361,7 @@ impl MainWindow {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_more_menu = false;
                                 this.show_hidden = !this.show_hidden;
+                                this.refresh_other(cx);
                                 this.sort_and_filter();
                                 cx.notify();
                             }))
@@ -2541,6 +2592,10 @@ impl MainWindow {
                             .text_color(theme.text_faint)
                             .child("Active Filters:"),
                     )
+                    .when_some(self.extended_search.as_ref(), |d, (query, _)| {
+                        d.child(div().max_w(px(300.)).truncate().text_size(px(11.))
+                            .text_color(theme.accent).child(query.clone()))
+                    })
                     .when(self.type_filter != TypeFilter::All, |d| {
                         d.child(
                             div()
@@ -3152,7 +3207,7 @@ impl MainWindow {
                                             .justify_between()
                                             .items_center()
                                             .child(div().text_color(theme.text_faint).child("Size"))
-                                            .child(div().font_weight(gpui::FontWeight::MEDIUM).text_color(theme.text_primary).child(entry.formatted_size())),
+                                            .child(div().font_weight(gpui::FontWeight::MEDIUM).text_color(theme.text_primary).child(self.display_size(&entry))),
                                     )
                                     .child(
                                         div()
@@ -3471,7 +3526,8 @@ impl MainWindow {
                     .cursor_pointer()
                     .hover(|s| s.opacity(0.85))
                     .active(|s| s.opacity(0.7))
-                    .on_click(cx.listener(|_, _, window, _| {
+                    .on_click(cx.listener(|this, _, window, _| {
+                        this.save_session();
                         window.remove_window();
                     })),
             )
@@ -3509,17 +3565,6 @@ impl MainWindow {
 
     fn render_sidebar(&self, theme: &theme::ThemeColors, cx: &mut Context<Self>) -> Div {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
-        let favorites: Vec<_> = [
-            ("place-desktop", "Desktop", "app-window", dirs::desktop_dir()),
-            ("place-documents", "Documents", "document", dirs::document_dir()),
-            ("place-downloads", "Downloads", "download", dirs::download_dir()),
-            ("place-music", "Music", "audio", dirs::audio_dir()),
-            ("place-pictures", "Pictures", "image", dirs::picture_dir()),
-            ("place-videos", "Videos", "video", dirs::video_dir()),
-        ].into_iter().filter_map(|(id, label, icon, path)| {
-            path.filter(|path| path != &home && path.is_dir()).map(|path| (id, label, icon, path))
-        }).collect();
-
         let mut locations = vec![
             ("loc-user", "Home", "user", home),
             ("loc-root", "File System", "hard-drive", PathBuf::from("/")),
@@ -3563,9 +3608,7 @@ impl MainWindow {
                     .flex()
                     .flex_col()
                     .gap_4()
-                    .when(!favorites.is_empty(), |sidebar| {
-                        sidebar.child(self.render_sidebar_section("Favorites", favorites, theme, cx))
-                    })
+                    .child(self.render_pins(theme, cx))
                     .child(self.render_sidebar_section("Locations", locations, theme, cx))
                     .child(self.render_sidebar_tags_section("Tags", tags, theme, cx)).child(self.render_devices(theme, cx)),
             )
@@ -3983,7 +4026,7 @@ impl MainWindow {
         let element = element.relative().child(
             gpui::canvas(move |bounds, _, cx| {
                 if let Some(view) = measure.upgrade() {
-                    view.update(cx, |this, _| { this.row_bounds.insert(measure_path, bounds); });
+                    view.update(cx, |this, _| { this.row_bounds.entry(measure_path).or_default().push(bounds); });
                 }
             }, |_, _, _, _| {}).absolute().inset_0(),
         );
@@ -3993,6 +4036,10 @@ impl MainWindow {
                 let file = file.clone();
                 if let Some(view) = weak.upgrade() {
                     *file.paths.borrow_mut() = view.update(cx, |this, cx| {
+                        if this.other_pane.as_ref().is_some_and(|pane| pane.entries.iter().any(|entry| entry.path == file.path)) &&
+                            !this.entries.iter().any(|entry| entry.path == file.path) {
+                            this.activate_other(cx);
+                        }
                         if !this.selection.contains(&file.path) {
                             this.selection.clear();
                             this.selection.insert(file.path.clone());
@@ -4348,7 +4395,7 @@ impl MainWindow {
                             .text_right()
                             .text_size(px(theme::TEXT_SMALL))
                             .text_color(theme.text_muted)
-                            .child(entry.formatted_size()),
+                            .child(self.display_size(&entry)),
                     )
                     // Type
                     .child(
@@ -4500,7 +4547,7 @@ impl MainWindow {
                                             div()
                                                 .text_size(px((self.font_size * 0.82).max(11.)))
                                                 .text_color(theme.text_faint)
-                                                .child(entry.formatted_size()),
+                                                .child(self.display_size(&entry)),
                                         )
                                     }),
                             )
@@ -4659,7 +4706,10 @@ impl MainWindow {
                                             .text_color(theme.text_primary)
                                             .child(value),
                                     )
-                            })),
+                            }))
+                            .when(entry.is_some_and(|entry| !entry.is_symlink), |content| {
+                                content.child(self.render_permissions(path, entry.unwrap().permissions, theme, cx))
+                            }),
                     )
                     .child(
                         div()
@@ -4719,7 +4769,8 @@ impl Render for MainWindow {
         // Dynamic responsive column calculation across pane width
         let window_width = f32::from(window.viewport_size().width);
         let sidebar_slot = theme::PANEL_MARGIN + theme::SIDEBAR_PANEL_WIDTH + theme::PANEL_GAP + theme::PANEL_MARGIN;
-        let pane_width = (window_width - sidebar_slot - 16.0).max(200.0);
+        let pane_width = ((window_width - sidebar_slot - 16.0) /
+            if self.other_pane.is_some() { 2. } else { 1. }).max(200.0);
 
         let card_width = self.zoom;
         let gap = 12.0;
@@ -4730,6 +4781,14 @@ impl Render for MainWindow {
         let sidebar = self.render_sidebar(&theme, cx);
         self.row_bounds.clear();
         let pane = self.render_pane(&theme, cx);
+        let pane = if let Some(other) = self.render_other(&theme, cx) {
+            let active = div().flex_1().min_w_0().h_full().flex().flex_col().border_1().border_color(theme.accent).rounded(px(8.)).overflow_hidden()
+                .child(div().h(px(34.)).flex_shrink_0().px_2().flex().items_center()
+                    .child(div().truncate().text_size(px(12.)).text_color(theme.text_primary).child(self.current_path.to_string_lossy().into_owned())))
+                .child(pane).into_any_element();
+            let panes = if self.active_on_right { vec![other, active] } else { vec![active, other] };
+            div().size_full().flex().gap_2().children(panes).into_any_element()
+        } else { pane };
 
         // Bottom Status Bar
         let status_bar = div()
@@ -4770,7 +4829,10 @@ impl Render for MainWindow {
             )
             .child(status_bar)
             .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                if this.row_bounds.values().any(|bounds| bounds.contains(&event.position)) { return; }
+                if this.row_bounds.values().flatten().any(|bounds| bounds.contains(&event.position)) { return; }
+                if this.other_bounds.is_some_and(|bounds| bounds.contains(&event.position)) {
+                    this.activate_other(cx);
+                }
                 if !event.modifiers.control { this.selection.clear(); }
                 this.selection_box_base = this.selection.clone();
                 this.selected_index = None;
@@ -4787,7 +4849,7 @@ impl Render for MainWindow {
                 );
                 this.selection = this.selection_box_base.clone();
                 for (path, item) in &this.row_bounds {
-                    if bounds.intersects(item) { this.selection.insert(path.clone()); }
+                    if item.iter().any(|item| bounds.intersects(item)) { this.selection.insert(path.clone()); }
                 }
                 this.selected_index = this.filtered_indices.iter().position(|&i| this.selection.contains(&this.entries[i].path));
                 this.selection_box = Some((start, end));
@@ -4823,6 +4885,7 @@ impl Render for MainWindow {
             .flex_col()
             .overflow_hidden()
             .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _, cx| {
+                this.schedule_session_save(cx);
                 if ev.modifiers.control {
                     cx.stop_propagation();
                     let delta = match ev.delta {
@@ -4846,6 +4909,30 @@ impl Render for MainWindow {
                     return;
                 }
 
+                if this.tool_dialog.is_some() {
+                    match key {
+                        "escape" => this.tool_dialog = None,
+                        "enter" => this.apply_tool(false, window, cx),
+                        "tab" => { let dialog=this.tool_dialog.as_mut().unwrap(); if !dialog.fields.is_empty() {dialog.focused=(dialog.focused+1)%dialog.fields.len();} }
+                        "backspace" => {let dialog=this.tool_dialog.as_mut().unwrap();if !dialog.fields.is_empty(){dialog.fields[dialog.focused].pop();}}
+                        "v" if modifiers.control => {
+                            if let Some(text)=cx.read_from_clipboard().and_then(|item|item.text()) {
+                                let dialog=this.tool_dialog.as_mut().unwrap();if !dialog.fields.is_empty(){dialog.fields[dialog.focused].push_str(&text);}
+                            }
+                        }
+                        _ => if !modifiers.control && !modifiers.alt {
+                            if let Some(text)=ev.keystroke.key_char.as_deref() {
+                                let dialog=this.tool_dialog.as_mut().unwrap();if !dialog.fields.is_empty(){dialog.fields[dialog.focused].push_str(text);}
+                            }
+                        },
+                    }
+                    cx.notify();return;
+                }
+                if this.duplicates.is_some() {
+                    if key=="escape" {this.duplicates=None;cx.notify();}
+                    return;
+                }
+
                 if this.show_inspector {
                     if key == "escape" {
                         this.close_properties();
@@ -4861,9 +4948,10 @@ impl Render for MainWindow {
                     return;
                 }
 
-                if this.show_settings_modal || this.show_more_menu || this.show_filter_menu {
+                if this.show_settings_modal || this.show_more_menu || this.show_filter_menu || this.show_browser_tools {
                     if key == "escape" {
                         this.show_settings_modal = false;
+                        this.show_browser_tools = false;
                         this.show_more_menu = false;
                         this.show_filter_menu = false;
                         cx.notify();
@@ -4901,6 +4989,8 @@ impl Render for MainWindow {
                 }
                 if !this.path_editing && modifiers.control {
                     match key {
+                        "d" => { this.toggle_split(cx); return; }
+                        "h" if modifiers.shift => { this.open_tool(ToolKind::Search, cx); return; }
                         "t" => { this.new_tab(this.current_path.clone(), cx); return; }
                         "w" => { this.close_tab(this.active_tab, cx); return; }
                         "tab" => {
@@ -4993,6 +5083,7 @@ impl Render for MainWindow {
                 }
                 if modifiers.control && key == "h" {
                     this.show_hidden = !this.show_hidden;
+                    this.refresh_other(cx);
                     this.sort_and_filter();
                     cx.notify();
                     return;
@@ -5057,6 +5148,7 @@ impl Render for MainWindow {
                     "delete" => {
                         if !this.in_trash() { this.trash_selected(window, cx); }
                     }
+                    "f2" if this.selection.len() > 1 => this.open_tool(ToolKind::Rename, cx),
                     "f2" => {
                         if let Some(path) = this.selected_index.and_then(|i| this.entry_at(i)).map(|e| e.path.clone()) {
                             this.begin_rename(path, window, cx);
@@ -5088,6 +5180,9 @@ impl Render for MainWindow {
                         this.show_more_menu = false;
                         this.close_command_palette(cx);
                         this.search_query.clear();
+                        if this.extended_search.is_some() {
+                            this.refresh(cx);
+                        }
                         this.sort_and_filter();
                         cx.notify();
                     }
@@ -5146,6 +5241,9 @@ impl Render for MainWindow {
                     }
                 }).absolute().inset_0()
             })
+            .children(self.render_tool_menu(&theme, cx))
+            .children(self.render_tool_dialog(&theme, cx))
+            .children(self.render_duplicates(&theme, cx))
             .children(self.render_operation(&theme, cx))
             .children(self.render_quick_look(&theme, cx))
             .children(self.render_server(&theme, cx))
