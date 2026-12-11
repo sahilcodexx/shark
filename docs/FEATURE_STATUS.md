@@ -1,33 +1,22 @@
 # File manager feature status
 
-The current application uses Rust, GTK4 and GIO. GPUI migration is still outstanding.
-This list describes the code currently present, rather than promising feature parity
-with established file managers.
+Shark uses Rust and GPUI with Linux Wayland and X11 backends.
 
-| Area | Current implementation | Remaining work |
+| Area | Current implementation | Remaining verification |
 | --- | --- | --- |
-| Appearance | System GTK palette, light/dark theme changes, keyboard focus | Verify across GNOME, KDE and XFCE |
-| Browsing | Virtualized grid/list, breadcrumbs, editable paths, history | Tabs, split view, saved scroll positions |
-| File operations | Copy, cut, paste, rename, trash, permanent delete, create file/folder | Undo, drag and drop, broader conflict/recovery testing |
-| Search | Recursive search palette, streaming results, parent paths, keyboard opening and cancellation | Optional indexing |
-| Sidebar | Places, custom bookmarks, mounted local drives with change notifications | Mount/eject controls and remote locations |
-| Metadata | File sizes, list metadata and properties dialog | Lazy thumbnails and preview pane |
-| Archives | Open with the desktop default application | Integrated create/extract |
-| Performance | Incremental scanning and virtualized views | Reproducible RAM/startup and large-directory benchmarks |
+| Appearance | System light/dark appearance, translucent surfaces, themed prompts | GNOME, KDE and XFCE compositor coverage |
+| Browsing | Virtualized grid/list, editable paths, history, tabs, split view, session and scroll restore | Very large directory benchmarks |
+| File operations | Copy, cut, paste, rename, bulk rename with preview, trash, permanent delete, undo, drag and drop | Cross-filesystem recovery and desktop drag interoperability |
+| Search | Recursive filename search, expression filters by extension/size/date, saved searches | Optional indexing is not implemented |
+| Sidebar | Reorderable pins, local locations, trash, tags and drives | Mount/eject and remote desktop integration coverage |
+| Metadata | Properties, permission editing, background folder sizes, thumbnail previews | Thumbnail format coverage |
+| Tools | Content duplicate comparison with explicit manual selection before trashing | Large-tree memory and throughput benchmarks |
+| Performance | Incremental scanning, cached directories and virtualized views | Reproducible RAM and packaged startup measurements |
 
-The next feature priorities from the requirements are tabs, thumbnails, then archive
-and network support. Each needs its own working implementation and checks; a menu
-entry alone does not constitute a feature.
+See [browser tools and shortcuts](BROWSER_TOOLS.md) for the new controls and limits.
 
-## UI verification
+## Verification
 
-Run the normal suite with `cargo test`. With a desktop display available, run:
+Run `cargo test --locked --offline` for backend and configuration checks. The bookmark test runs in its own temporary config directory.
 
-```sh
-cargo test --test ui_tests -- --ignored
-```
-
-The UI test checks CSS, selection, switching views and changing between the GTK
-light and dark palettes. To save rendered screenshots, set `SHARK_UI_SNAPSHOTS`
-to an output directory. Use an isolated `XDG_CONFIG_HOME` when running the tests,
-because the existing configuration tests persist bookmarks.
+Desktop checks should launch Shark with isolated `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_CACHE_HOME` directories and disposable files. The current UI was checked under X11 for bulk rename and undo, split-pane batch transfer and undo, pin reordering, saved searches, duplicate review, calculated sizes, permission application, and tab/scroll restoration after restart. Wayland compositor behavior and large real-world datasets still need broader testing.
