@@ -10,13 +10,14 @@ use std::{
 };
 
 pub fn command(command: Command, cancel: &AtomicBool) -> Result<(), String> {
-    run_command(command, None, cancel)
+    run_command(command, None, cancel, None)
 }
 
 fn run_command(
     mut command: Command,
     input: Option<String>,
     cancel: &AtomicBool,
+    timeout: Option<Duration>,
 ) -> Result<(), String> {
     let error_file = tempfile::tempfile().map_err(|e| e.to_string())?;
     let mut child = command
@@ -35,7 +36,13 @@ fn run_command(
             let _ = pipe.write_all(input.as_bytes());
         }
     }
+    let started = std::time::Instant::now();
     loop {
+        if timeout.is_some_and(|limit| started.elapsed() >= limit) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("The desktop tool timed out. Check authentication or try again.".into());
+        }
         if cancel.load(Ordering::Relaxed) {
             let _ = child.kill();
             let _ = child.wait();
@@ -121,6 +128,8 @@ pub struct Drive {
     pub mountpoints: Vec<Option<String>>,
     pub fstype: Option<String>,
     #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
     pub children: Vec<Drive>,
 }
 
@@ -129,10 +138,20 @@ impl Drive {
         self.mountpoints
             .iter()
             .flatten()
-            .find(|value| value.starts_with('/'))
+            .filter(|value| value.starts_with('/'))
+            .min_by_key(|value| value.len())
             .map(PathBuf::from)
     }
     pub fn title(&self) -> String {
+        if self.mount().as_deref() == Some(Path::new("/")) {
+            return format!(
+                "System ({})",
+                Path::new(&self.name)
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+            );
+        }
         self.label
             .clone()
             .filter(|name| !name.is_empty())
@@ -149,8 +168,9 @@ pub fn drives() -> Result<Vec<Drive>, String> {
         .args([
             "--json",
             "--paths",
+            "--bytes",
             "--output",
-            "NAME,LABEL,MOUNTPOINTS,FSTYPE",
+            "NAME,LABEL,MOUNTPOINTS,FSTYPE,SIZE",
         ])
         .output()
         .map_err(|e| e.to_string())?;
@@ -166,10 +186,7 @@ pub fn drives() -> Result<Vec<Drive>, String> {
                 .as_deref()
                 .is_some_and(|fs| !matches!(fs, "swap" | "squashfs" | "crypto_LUKS"))
                 && !drive.mount().is_some_and(|p| {
-                    p == Path::new("/")
-                        || p.starts_with("/boot")
-                        || p.starts_with("/var")
-                        || p.starts_with("/usr")
+                    p.starts_with("/boot") || p.starts_with("/var") || p.starts_with("/usr")
                 })
             {
                 result.push(drive);
@@ -189,7 +206,32 @@ pub fn mount_drive(device: &str, unmount: bool, cancel: &AtomicBool) -> Result<(
     cmd.arg(if unmount { "unmount" } else { "mount" })
         .arg("-b")
         .arg(device);
-    command(cmd, cancel)
+    run_command(cmd, None, cancel, Some(Duration::from_secs(60)))
+}
+
+pub fn open_drive(device: &str, cancel: &AtomicBool) -> Result<PathBuf, String> {
+    let find = || {
+        drives()?
+            .into_iter()
+            .find(|drive| drive.name == device)
+            .ok_or_else(|| "The device is no longer connected. Refresh Devices.".to_string())
+    };
+    if let Some(path) = find()?.mount() {
+        return Ok(path);
+    }
+    mount_drive(device, false, cancel)?;
+    find()?.mount().ok_or_else(|| {
+        "The volume mounted, but its folder was not reported. Refresh Devices.".into()
+    })
+}
+
+impl Drive {
+    pub fn can_unmount(&self) -> bool {
+        self.mount().is_some_and(|path| {
+            !matches!(path.to_str(), Some("/" | "/home" | "/usr" | "/var"))
+                && !path.starts_with("/boot")
+        })
+    }
 }
 
 pub fn connect(uri: &str, password: &str, cancel: &AtomicBool) -> Result<(), String> {
@@ -226,7 +268,7 @@ pub fn connect(uri: &str, password: &str, cancel: &AtomicBool) -> Result<(), Str
     };
     let mut cmd = Command::new("gio");
     cmd.env("LC_ALL", "C").args(["mount", uri]);
-    run_command(cmd, input, cancel)
+    run_command(cmd, input, cancel, None)
 }
 
 pub enum Preview {
@@ -352,5 +394,35 @@ mod tests {
         assert!(connect("sftp://", "", &cancel).is_err());
         assert!(connect("sftp://user:secret@server", "", &cancel).is_err());
         assert!(connect("sftp://server", "secret", &cancel).is_err());
+    }
+}
+
+#[cfg(test)]
+mod volume_tests {
+    use super::*;
+    #[test]
+    fn root_volume_opens_as_system_without_eject() {
+        let drive:Drive=serde_json::from_str(r#"{"name":"/dev/nvme0n1p5","label":null,"fstype":"ext4","mountpoints":["/home","/"],"size":512000000000}"#).unwrap();
+        assert_eq!(drive.mount().unwrap(), PathBuf::from("/"));
+        assert!(drive.title().starts_with("System"));
+        assert!(!drive.can_unmount());
+        let drive:Drive=serde_json::from_str(r#"{"name":"/dev/test","label":"Data","fstype":"ext4","mountpoints":["/run/media/user/Data"]}"#).unwrap();
+        assert!(drive.can_unmount());
+        assert_eq!(drive.title(), "Data");
+    }
+    #[test]
+    fn desktop_timeout_stops_waiting() {
+        let mut command = Command::new("sleep");
+        command.arg("2");
+        assert!(
+            run_command(
+                command,
+                None,
+                &AtomicBool::new(false),
+                Some(Duration::from_millis(10))
+            )
+            .unwrap_err()
+            .contains("timed out")
+        );
     }
 }

@@ -266,8 +266,14 @@ impl MainWindow {
             .child(icon_button("new-tab", "add-01", false, true).on_click(
                 cx.listener(|this, _, _, cx| this.new_tab(this.current_path.clone(), cx)),
             ))
-            .child(theme_button("browser-tools", ButtonLook::Ghost, theme).child("Tools")
-                .on_click(cx.listener(|this,_,_,cx|{this.show_browser_tools=!this.show_browser_tools;cx.notify();})))
+            .child(
+                theme_button("browser-tools", ButtonLook::Ghost, theme)
+                    .child("Tools")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_browser_tools = !this.show_browser_tools;
+                        cx.notify();
+                    })),
+            )
             .when(!self.undo_stack.is_empty(), |row| {
                 row.child(
                     theme_button("undo-file-operation", ButtonLook::Ghost, theme)
@@ -285,11 +291,19 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if paths.is_empty() {return;}
-        if self.operation.as_ref().is_some_and(|op|op.busy) {
-            self.comfort.queue.push_back(TransferRequest{paths,destination,moving});cx.notify();return;
+        if paths.is_empty() {
+            return;
         }
-        self.comfort.retry=None;
+        if self.operation.as_ref().is_some_and(|op| op.busy) {
+            self.comfort.queue.push_back(TransferRequest {
+                paths,
+                destination,
+                moving,
+            });
+            cx.notify();
+            return;
+        }
+        self.comfort.retry = None;
         self.operation = Some(TaskState {
             label: if moving {
                 "Moving files"
@@ -410,8 +424,16 @@ impl MainWindow {
                                 errors,
                                 cancelled, failed,
                             } => {
-                                this.comfort.halted=cancelled||!errors.is_empty();
-                                this.comfort.retry=if failed.is_empty(){None}else{Some(TransferRequest{paths:failed,destination:destination.clone(),moving})};
+                                this.comfort.halted = cancelled || !errors.is_empty();
+                                this.comfort.retry = if failed.is_empty() {
+                                    None
+                                } else {
+                                    Some(TransferRequest {
+                                        paths: failed,
+                                        destination: destination.clone(),
+                                        moving,
+                                    })
+                                };
                                 if !undo.is_empty() {
                                     this.undo_stack.push(undo);
                                 }
@@ -790,12 +812,22 @@ impl MainWindow {
                 let device = drive.name.clone();
                 let mount = drive.mount();
                 let target = mount.clone();
+                let can_unmount = drive.can_unmount();
+                let detail = format!(
+                    "{} · {}",
+                    crate::utils::format_size(drive.size),
+                    if mount.is_some() {
+                        "Mounted"
+                    } else {
+                        "Not mounted"
+                    }
+                );
                 let eject_device = device.clone();
                 let label = drive.title();
                 let row = div()
                     .id(("drive", index))
                     .px_2()
-                    .h(px(30.))
+                    .h(px(46.))
                     .rounded(px(6.))
                     .flex()
                     .items_center()
@@ -810,20 +842,25 @@ impl MainWindow {
                             .truncate()
                             .text_size(px(12.))
                             .text_color(theme.text_primary)
-                            .child(label),
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(label)
+                            .child(
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(theme.text_muted)
+                                    .child(detail),
+                            ),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(path) = &mount {
                             this.navigate_to(path.clone(), cx);
                         } else {
-                            let device = device.clone();
-                            this.run_desktop_job("Mounting drive", window, cx, move |cancel| {
-                                desktop::mount_drive(&device, false, cancel)?;
-                                Ok(Vec::new())
-                            });
+                            this.open_volume(device.clone(), window, cx);
                         }
                     }))
-                    .when(target.is_some(), |row| {
+                    .when(can_unmount, |row| {
                         row.child(
                             icon_button(("unmount", index), "eject", false, true).on_click(
                                 cx.listener(move |this, _, window, cx| {
@@ -968,13 +1005,57 @@ impl MainWindow {
                                 })),
                         ),
                 )
-                .when(!self.comfort.queue.is_empty(),|card| card.child(div().text_size(px(12.)).child(format!("{} transfers queued",self.comfort.queue.len()))))
-                .when(!op.busy,|card|card.child(div().flex().gap_2()
-                    .when(self.comfort.retry.is_some(),|row|row.child(theme_button("retry-transfer",ButtonLook::Secondary,theme).child("Retry Failed").on_click(cx.listener(|this,_,window,cx|{
-                        if let Some(request)=this.comfort.retry.take(){this.comfort.halted=false;this.start_transfer(request.paths,request.destination,request.moving,window,cx);}
-                    }))))
-                    .when(!self.comfort.queue.is_empty(),|row|row.child(theme_button("next-transfer",ButtonLook::Secondary,theme).child("Start Next").on_click(cx.listener(|this,_,window,cx|this.next_transfer(window,cx)))))))
-                .when(!self.comfort.queue.is_empty(),|card|card.child(theme_button("clear-transfer-queue",ButtonLook::Ghost,theme).child("Clear Queue").on_click(cx.listener(|this,_,_,cx|{this.comfort.queue.clear();cx.notify();}))))
+                .when(!self.comfort.queue.is_empty(), |card| {
+                    card.child(
+                        div()
+                            .text_size(px(12.))
+                            .child(format!("{} transfers queued", self.comfort.queue.len())),
+                    )
+                })
+                .when(!op.busy, |card| {
+                    card.child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .when(self.comfort.retry.is_some(), |row| {
+                                row.child(
+                                    theme_button("retry-transfer", ButtonLook::Secondary, theme)
+                                        .child("Retry Failed")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            if let Some(request) = this.comfort.retry.take() {
+                                                this.comfort.halted = false;
+                                                this.start_transfer(
+                                                    request.paths,
+                                                    request.destination,
+                                                    request.moving,
+                                                    window,
+                                                    cx,
+                                                );
+                                            }
+                                        })),
+                                )
+                            })
+                            .when(!self.comfort.queue.is_empty(), |row| {
+                                row.child(
+                                    theme_button("next-transfer", ButtonLook::Secondary, theme)
+                                        .child("Start Next")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.next_transfer(window, cx)
+                                        })),
+                                )
+                            }),
+                    )
+                })
+                .when(!self.comfort.queue.is_empty(), |card| {
+                    card.child(
+                        theme_button("clear-transfer-queue", ButtonLook::Ghost, theme)
+                            .child("Clear Queue")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.comfort.queue.clear();
+                                cx.notify();
+                            })),
+                    )
+                })
                 .child(
                     div()
                         .id("operation-detail")
@@ -1240,5 +1321,48 @@ impl MainWindow {
             desktop::connect(&uri, &password, cancel)?;
             Ok(Vec::new())
         });
+    }
+}
+
+impl MainWindow {
+    fn open_volume(&mut self, device: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.operation.as_ref().is_some_and(|op| op.busy) {
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.operation = Some(TaskState {
+            label: "Opening volume".into(),
+            bytes: 0,
+            total: 0,
+            items: 0,
+            count: 0,
+            name: "Checking mount and authentication…".into(),
+            started: Instant::now(),
+            cancel: cancel.clone(),
+            busy: true,
+            message: None,
+        });
+        let job = cx
+            .background_executor()
+            .spawn(async move { desktop::open_drive(&device, &cancel) });
+        cx.spawn_in(window, async move |view, cx| {
+            let result = job.await;
+            let _ = view.update(cx, |this, cx| {
+                if let Some(op) = &mut this.operation {
+                    op.busy = false;
+                    op.message = Some(match &result {
+                        Ok(_) => "Volume opened".into(),
+                        Err(error) => error.clone(),
+                    });
+                }
+                this.load_drives(cx);
+                if let Ok(path) = result {
+                    this.navigate_to(path, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 }
