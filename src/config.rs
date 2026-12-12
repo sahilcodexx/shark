@@ -186,6 +186,27 @@ impl Default for Config {
 }
 
 impl Config {
+    pub fn standard_folders() -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        for path in [
+            dirs::document_dir(),
+            dirs::download_dir(),
+            dirs::picture_dir(),
+            dirs::audio_dir(),
+            dirs::video_dir(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if path.is_dir() && !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+        paths
+    }
+}
+
+impl Config {
     /// Get the configuration file path: ~/.config/shark/config.json
     fn config_path() -> PathBuf {
         dirs::config_dir()
