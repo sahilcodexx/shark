@@ -4,6 +4,8 @@
 mod features;
 #[path = "comfort.rs"]
 mod comfort;
+#[path = "storage.rs"]
+mod storage;
 use comfort::{Comfort, Panel, TransferRequest};
 use features::{Tab, TaskState, QuickLook};
 #[path = "advanced.rs"]
@@ -4757,6 +4759,7 @@ impl Render for MainWindow {
             if self.comfort.panel.is_some(){self.comfort.panel_focus.as_ref().unwrap().focus(window,cx);}
             else {self.focus_handle.focus(window,cx);}
         }
+        if !matches!(self.comfort.panel,Some(Panel::Disk)) {self.comfort.storage=None;}
         cx.set_reduce_motion(self.comfort.reduced_motion);
         if self.comfort.high_contrast { self.active_theme=self.active_theme.with_high_contrast(); }
         if !self.comfort.halted && !self.comfort.queue.is_empty() && !self.operation.as_ref().is_some_and(|op|op.busy) {

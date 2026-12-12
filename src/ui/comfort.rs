@@ -44,6 +44,7 @@ pub(super) enum Panel {
 #[derive(Default)]
 pub(super) struct Comfort {
     pub panel: Option<Panel>,
+    pub storage: Option<storage::StorageState>,
     pub overlay_mask: u16,
     pub panel_focus: Option<gpui::FocusHandle>,
     pub apps: Vec<Application>,
@@ -366,7 +367,7 @@ impl MainWindow {
         let panel = self.comfort.panel.as_ref()?;
         let title = match panel {
             Panel::Apps(_) => "Open With",
-            Panel::Disk => "Disk Usage",
+            Panel::Disk => "Storage",
             Panel::Shortcuts => "Keyboard Shortcuts",
         };
         let mut body = div()
@@ -510,106 +511,7 @@ impl MainWindow {
                 );
             }
             Panel::Disk => {
-                let mut entries = self
-                    .entries
-                    .iter()
-                    .filter(|e| !e.is_symlink)
-                    .collect::<Vec<_>>();
-                let size = |e: &FileEntry| {
-                    if e.is_directory {
-                        self.folder_sizes.get(&e.path).copied().flatten()
-                    } else {
-                        Some(e.size)
-                    }
-                };
-                entries.sort_by_key(|e| std::cmp::Reverse(size(e).unwrap_or(0)));
-                let total = entries
-                    .iter()
-                    .filter_map(|e| size(e))
-                    .fold(0u64, u64::saturating_add);
-                let pending = entries
-                    .iter()
-                    .filter(|e| e.is_directory && !self.folder_sizes.contains_key(&e.path))
-                    .count();
-                body = body.child(div().text_size(px(13.)).text_color(theme.text_muted).child(
-                    format!(
-                        "{} counted; {} folders pending",
-                        crate::utils::format_size(total),
-                        pending
-                    ),
-                ));
-                if self.sizes_cancel.load(Ordering::Relaxed) {
-                    body = body.child("Scan stopped. Counted sizes are kept.");
-                }
-                // shortcut: show the largest 100 entries; use a virtual list for a full large-folder breakdown.
-                if entries.len() > 100 {
-                    body = body.child("Showing the 100 largest entries");
-                }
-                for (index, entry) in entries.iter().take(100).enumerate() {
-                    let value = size(entry);
-                    let width = value.unwrap_or(0) as f64 / total.max(1) as f64 * 100.;
-                    body = body.child(
-                        div()
-                            .id(("disk-row", index))
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .py_1()
-                            .child(
-                                div()
-                                    .flex()
-                                    .justify_between()
-                                    .gap_3()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .child(entry.name.clone()),
-                                    )
-                                    .child(value.map(crate::utils::format_size).unwrap_or_else(
-                                        || {
-                                            if self.folder_sizes.contains_key(&entry.path) {
-                                                "Unavailable".into()
-                                            } else {
-                                                "Not counted".into()
-                                            }
-                                        },
-                                    )),
-                            )
-                            .child(
-                                div().h(px(5.)).rounded_full().bg(theme.button_fill).child(
-                                    div()
-                                        .h_full()
-                                        .w(gpui::relative(width as f32 / 100.))
-                                        .rounded_full()
-                                        .bg(theme.text_muted),
-                                ),
-                            ),
-                    );
-                }
-                body = body
-                    .child(
-                        theme_button("scan-space", ButtonLook::Secondary, theme)
-                            .child("Scan Again")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.folder_sizes.clear();
-                                this.calculate_sizes(cx);
-                            })),
-                    )
-                    .when(
-                        pending > 0 && !self.sizes_cancel.load(Ordering::Relaxed),
-                        |body| {
-                            body.child(
-                                theme_button("cancel-space", ButtonLook::Ghost, theme)
-                                    .child("Stop Scan")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.sizes_cancel.store(true, Ordering::Relaxed);
-                                        cx.notify();
-                                    })),
-                            )
-                        },
-                    );
+                body = body.child(self.render_storage(theme, cx));
             }
         }
         if let Some(error) = &self.comfort.error {
@@ -674,7 +576,11 @@ impl MainWindow {
                 .justify_center()
                 .child(
                     div()
-                        .w(px(640.))
+                        .w(px(if matches!(panel, Panel::Disk) {
+                            920.
+                        } else {
+                            640.
+                        }))
                         .max_w_full()
                         .max_h_full()
                         .p_4()

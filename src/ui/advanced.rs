@@ -454,6 +454,14 @@ impl MainWindow {
 
     pub(super) fn render_pins(&self, theme: &theme::ThemeColors, cx: &mut Context<Self>) -> Div {
         let selection = theme.selection;
+        let fixed = crate::config::Config::standard_folders();
+        let rows = fixed.iter().map(|path| (true, 0, path)).chain(
+            self.pinned
+                .iter()
+                .enumerate()
+                .filter(|(_, path)| !fixed.contains(path))
+                .map(|(index, path)| (false, index, path)),
+        );
         div()
             .flex()
             .flex_col()
@@ -477,61 +485,70 @@ impl MainWindow {
                         }),
                     )),
             )
-            .children(self.pinned.iter().enumerate().map(|(index, path)| {
-                let target = path.clone();
-                let pin = path.clone();
-                let row = div()
-                    .id(("pinned", index))
-                    .h(px(30.))
-                    .px_2()
-                    .rounded(px(6.))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.sidebar_hover))
-                    .on_drag(PinDrag(path.clone()), |value, _, _, cx| {
-                        cx.new(|_| value.clone())
-                    })
-                    .drag_over::<PinDrag>(move |style, _, _, _| style.bg(selection))
-                    .on_drop(cx.listener(move |this, value: &PinDrag, _, cx| {
-                        if let Some(from) = this.pinned.iter().position(|p| p == &value.0) {
-                            let path = this.pinned.remove(from);
-                            this.pinned.insert(index.min(this.pinned.len()), path);
-                            this.save_session();
-                            cx.notify();
-                        }
-                    }))
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.navigate_to(target.clone(), cx)),
-                    )
-                    .child(icon("folder-01", 14.).text_color(theme.text_muted))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(12.))
-                            .text_color(theme.text_primary)
+            .children(
+                rows.enumerate()
+                    .map(|(row_index, (permanent, index, path))| {
+                        let target = path.clone();
+                        let pin = path.clone();
+                        let row = div()
+                            .id(("pinned", row_index))
+                            .h(px(30.))
+                            .px_2()
+                            .rounded(px(6.))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .cursor_pointer()
+                            .hover(|style| style.bg(theme.sidebar_hover))
+                            .when(!permanent, |row| {
+                                row.on_drag(PinDrag(path.clone()), |value, _, _, cx| {
+                                    cx.new(|_| value.clone())
+                                })
+                            })
+                            .drag_over::<PinDrag>(move |style, _, _, _| style.bg(selection))
+                            .on_drop(cx.listener(move |this, value: &PinDrag, _, cx| {
+                                if permanent {
+                                    return;
+                                }
+                                if let Some(from) = this.pinned.iter().position(|p| p == &value.0) {
+                                    let path = this.pinned.remove(from);
+                                    this.pinned.insert(index.min(this.pinned.len()), path);
+                                    this.save_session();
+                                    cx.notify();
+                                }
+                            }))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.navigate_to(target.clone(), cx)
+                            }))
+                            .child(icon("folder-01", 14.).text_color(theme.text_muted))
                             .child(
-                                path.file_name()
-                                    .unwrap_or_else(|| std::ffi::OsStr::new("/"))
-                                    .to_string_lossy()
-                                    .into_owned(),
-                            ),
-                    )
-                    .child(
-                        icon_button(("unpin", index), "cancel-01", false, true).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.pinned.retain(|p| p != &pin);
-                                this.save_session();
-                                cx.notify();
-                            }),
-                        ),
-                    );
-                Self::folder_drop_target(row, path.clone(), *theme, cx)
-            }))
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .text_color(theme.text_primary)
+                                    .child(
+                                        path.file_name()
+                                            .unwrap_or_else(|| std::ffi::OsStr::new("/"))
+                                            .to_string_lossy()
+                                            .into_owned(),
+                                    ),
+                            )
+                            .when(!permanent, |row| {
+                                row.child(
+                                    icon_button(("unpin", index), "cancel-01", false, true)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.pinned.retain(|p| p != &pin);
+                                            this.save_session();
+                                            cx.notify();
+                                        })),
+                                )
+                            });
+                        Self::folder_drop_target(row, path.clone(), *theme, cx)
+                    }),
+            )
             .child(
                 div()
                     .id("pin-drop-zone")
@@ -814,9 +831,14 @@ impl MainWindow {
             .flex_col()
             .gap_1()
             .text_size(px(13.))
-            .child(theme_button("disk-usage",ButtonLook::Ghost,theme).justify_start().child("Disk Usage…").on_click(cx.listener(|this,_,_,cx|{
-                this.show_browser_tools=false;this.comfort.panel=Some(Panel::Disk);this.folder_sizes.clear();this.calculate_sizes(cx);cx.notify();
-            })))
+            .child(
+                theme_button("disk-usage", ButtonLook::Ghost, theme)
+                    .justify_start()
+                    .child("Storage…")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.start_storage(this.current_path.clone(), cx);
+                    })),
+            )
             .child(
                 theme_button("toggle-split", ButtonLook::Ghost, theme)
                     .justify_start()
