@@ -104,7 +104,7 @@ packaging/          Local AppImage packaging
 
 ### Prerequisites
 
-- Rust 1.70+ (`cargo`, `rustc`)
+- Rust 1.95+ (`cargo`, `rustc`)
 - GTK4 and GIO development libraries:
   - **Arch Linux:** `sudo pacman -S gtk4 glib2 pkgconf`
   - **Fedora:** `sudo dnf install gtk4-devel glib2-devel pkg-config`
