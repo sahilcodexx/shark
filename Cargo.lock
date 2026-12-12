@@ -1244,6 +1244,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "dither-core"
+version = "0.1.0"
+source = "git+https://github.com/DeepanshuMishraa/dither-kit-rs?rev=377b7203d4df63942dd535a4af8a5f8076f1d40d#377b7203d4df63942dd535a4af8a5f8076f1d40d"
+
+[[package]]
 name = "dlib"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4598,6 +4603,7 @@ dependencies = [
  "backhand",
  "chrono",
  "dirs",
+ "dither-core",
  "env_logger",
  "gpui-pre",
  "gpui-pre-platform",
