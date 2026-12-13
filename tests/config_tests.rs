@@ -149,3 +149,43 @@ fn session_and_saved_searches_round_trip_and_load_old_config() {
     assert!(restored.session_tabs.is_empty());
     assert!(restored.saved_searches.is_empty());
 }
+
+#[test]
+fn folder_views_and_accessibility_load_old_configs() {
+    use shark::config::FolderView;
+    let mut config = Config::default();
+    config.folder_views.insert(
+        PathBuf::from("/tmp/example"),
+        FolderView {
+            view: "list".into(),
+            sort: "size".into(),
+            reversed: true,
+            folders_first: false,
+            zoom: 180.,
+        },
+    );
+    config
+        .shortcuts
+        .insert("Search".into(), "ctrl-shift-f".into());
+    config.reduced_motion = true;
+    config.high_contrast = true;
+    let mut json = serde_json::to_value(config).unwrap();
+    let restored: Config = serde_json::from_value(json.clone()).unwrap();
+    assert_eq!(
+        restored.folder_views[&PathBuf::from("/tmp/example")].zoom,
+        180.
+    );
+    assert!(restored.high_contrast && restored.reduced_motion);
+    assert_eq!(restored.shortcuts["Search"], "ctrl-shift-f");
+    for field in [
+        "folder_views",
+        "shortcuts",
+        "reduced_motion",
+        "high_contrast",
+    ] {
+        json.as_object_mut().unwrap().remove(field);
+    }
+    let restored: Config = serde_json::from_value(json).unwrap();
+    assert!(restored.folder_views.is_empty() && restored.shortcuts.is_empty());
+    assert!(!restored.reduced_motion && !restored.high_contrast);
+}

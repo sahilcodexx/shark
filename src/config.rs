@@ -51,6 +51,15 @@ pub struct SavedSearch {
     pub query: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FolderView {
+    pub view: String,
+    pub sort: String,
+    pub reversed: bool,
+    pub folders_first: bool,
+    pub zoom: f32,
+}
+
 /// Application configuration settings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
@@ -101,6 +110,14 @@ pub struct Config {
     pub active_on_right: bool,
     #[serde(default)]
     pub saved_searches: Vec<SavedSearch>,
+    #[serde(default)]
+    pub folder_views: std::collections::BTreeMap<PathBuf, FolderView>,
+    #[serde(default)]
+    pub shortcuts: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub reduced_motion: bool,
+    #[serde(default)]
+    pub high_contrast: bool,
 }
 
 fn default_folders_first() -> bool {
@@ -160,6 +177,10 @@ impl Default for Config {
             split_path: None,
             active_on_right: false,
             saved_searches: Vec::new(),
+            folder_views: Default::default(),
+            shortcuts: Default::default(),
+            reduced_motion: false,
+            high_contrast: false,
         }
     }
 }
