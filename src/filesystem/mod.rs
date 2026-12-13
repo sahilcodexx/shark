@@ -17,3 +17,5 @@ pub use operations::{
     move_paths_async, rename_path, trash_paths, ConflictResolution, OpProgress,
 };
 pub use scanner::{recursive_search_async, scan_directory_async, ScanMessage};
+
+pub mod applications;
