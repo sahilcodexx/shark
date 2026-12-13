@@ -2,6 +2,9 @@
 
 #[path = "features.rs"]
 mod features;
+#[path = "comfort.rs"]
+mod comfort;
+use comfort::{Comfort, Panel, TransferRequest};
 use features::{Tab, TaskState, QuickLook};
 #[path = "advanced.rs"]
 mod advanced;
@@ -157,6 +160,7 @@ pub struct MainWindow {
     selection_anchor: Option<usize>,
     tabs: Vec<Tab>,
     active_tab: usize,
+    comfort: Comfort,
     other_pane: Option<OtherPane>,
     active_on_right: bool,
     pinned: Vec<PathBuf>,
@@ -284,6 +288,7 @@ impl MainWindow {
             selected_index: None,
             selection: BTreeSet::new(), selection_anchor: None,
             tabs: vec![Tab { path: initial_path.clone(), history: NavigationHistory::new(initial_path.clone()), selection: BTreeSet::new(), scroll: UniformListScrollHandle::new() }],
+            comfort: Comfort { panel_focus: Some(cx.focus_handle()), shortcuts: cfg.shortcuts.clone(), reduced_motion: cfg.reduced_motion, high_contrast: cfg.high_contrast, ..Comfort::default() },
             active_tab: 0, undo_stack: Vec::new(), operation: None, quick_look: None,
             other_pane: None, active_on_right: false, pinned: cfg.bookmarks.clone(),
             saved_searches: cfg.saved_searches.clone(), session_save: None, pending_scroll: None, tool_dialog: None, show_browser_tools: false, duplicates: None,
@@ -391,6 +396,7 @@ impl MainWindow {
 
     /// Navigate to a new directory path and start scanning.
     pub fn navigate_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if path != self.current_path { self.save_config(); }
         // Cancel any active directory scanner
         self.scan_cancellable.store(true, Ordering::Relaxed);
         self.sizes_cancel.store(true, Ordering::Relaxed);
@@ -403,6 +409,7 @@ impl MainWindow {
 
         self.history.navigate_to(path.clone());
         self.current_path = path.clone();
+        self.load_folder_view();
         self.selected_index = None;
         self.selection.clear();
         self.selection_anchor = None;
@@ -420,6 +427,7 @@ impl MainWindow {
         self.scroll_handle = UniformListScrollHandle::new();
 
         self.trash_origins.clear();
+        self.comfort.trash_dates.clear();
         if path == jobs::trash_root().join("files") {
             let _ = std::fs::create_dir_all(&path);
             self.load_trash_origins(cx);
@@ -891,6 +899,10 @@ impl MainWindow {
         config.size_filter = self.size_filter;
         config.font_size = self.font_size;
         config.zoom = self.zoom;
+        config.folder_views.insert(self.current_path.clone(), crate::config::FolderView {
+            view: config.view_mode.clone(), sort: config.sort_by.clone(),
+            reversed: self.sort_reversed, folders_first: self.sort_folders_first, zoom: self.zoom,
+        });
         config.background_mode = self.background_mode.clone();
         self.write_session(&mut config);
         config.save();
@@ -1290,6 +1302,7 @@ impl MainWindow {
                             .px_5()
                             .pb_5()
                             .child(self.render_update_settings(theme, cx))
+                            .child(self.render_comfort_settings(theme, cx))
                             .child(
                                 div()
                                     .text_size(px(12.))
@@ -4221,26 +4234,9 @@ impl MainWindow {
                         .when(can_open_with, |menu| {
                             menu.child(
                                 item("file-menu-open-with", "Open With…", "app-window").on_click(
-                                    cx.listener(move |this, _, window, cx| {
+                                    cx.listener(move |this, _, _, cx| {
                                         this.context_menu = None;
-                                        let path = chooser_path.clone();
-                                        let task = cx.background_executor().spawn(async move {
-                                            crate::filesystem::operations::open_file_with(&path)
-                                                .await
-                                        });
-                                        cx.spawn_in(window, async move |_, cx| {
-                                            if let Err(error) = task.await {
-                                                let _ = cx
-                                                    .prompt(
-                                                        gpui::PromptLevel::Warning,
-                                                        "Could not open the app chooser",
-                                                        Some(&error),
-                                                        &["ok"],
-                                                    )
-                                                    .await;
-                                            }
-                                        })
-                                        .detach();
+                                        this.open_apps(chooser_path.clone(), cx);
                                         cx.notify();
                                     }),
                                 ),
@@ -4313,6 +4309,7 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let theme = self.active_theme;
+        let row_height=if self.in_trash(){64.}else{theme::ROW_HEIGHT};
         range
             .map(|i| {
                 let entry = &self.entries[self.filtered_indices[i]];
@@ -4321,9 +4318,9 @@ impl MainWindow {
 
                 Self::draggable_row(div().id(ElementId::from(format!("list-row-{}", i))), entry, thumb_path.clone(), theme, cx)
                     .w_full()
-                    .h(px(theme::ROW_HEIGHT))
-                    .min_h(px(theme::ROW_HEIGHT))
-                    .max_h(px(theme::ROW_HEIGHT))
+                    .h(px(row_height))
+                    .min_h(px(row_height))
+                    .max_h(px(row_height))
                     .flex_shrink_0()
                     .px_3()
                     .rounded(px(RADIUS_THUMB))
@@ -4379,9 +4376,10 @@ impl MainWindow {
                             })
                             .child(
                                 div().flex_1().min_w_0().flex().flex_col()
-                                    .child(div().text_size(px(theme::TEXT_BODY)).text_color(theme.text_primary)
+                                    .child(div().text_size(px(self.font_size)).text_color(theme.text_primary)
                                         .font_weight(if entry.is_directory { gpui::FontWeight::SEMIBOLD } else { gpui::FontWeight::NORMAL })
                                         .truncate().child(entry.name.clone()))
+                                    .children(self.comfort.trash_dates.get(&entry.path).map(|date| div().text_size(px(11.)).text_color(theme.text_muted).child(format!("Deleted {date}"))))
                                     .children(self.trash_origins.get(&entry.path).map(|path| {
                                         div().text_size(px(10.)).text_color(theme.text_muted).truncate()
                                             .child(format!("From {}", path.display()))
@@ -4431,7 +4429,7 @@ impl MainWindow {
         let card_width = self.zoom;
         let thumb_area_height = (card_width * 0.72).clamp(40., 220.);
         let is_compact = card_width < 95.;
-        let text_height = if is_compact { (self.font_size * 2.0).max(28.) } else { (self.font_size * 2.8).max(40.) };
+        let text_height = (if is_compact { (self.font_size * 2.0).max(28.) } else { (self.font_size * 2.8).max(40.) }) + if self.in_trash(){18.}else{0.};
         let card_height = thumb_area_height + text_height + 14.;
         let entries_count = self.filtered_indices.len();
 
@@ -4542,6 +4540,7 @@ impl MainWindow {
                                             .overflow_hidden()
                                             .child(entry.name.clone()),
                                     )
+                                    .children(self.comfort.trash_dates.get(&entry.path).map(|date| div().text_size(px(10.)).text_color(theme.text_muted).child(date.clone())))
                                     .when(!is_compact, |d| {
                                         d.child(
                                             div()
@@ -4747,6 +4746,23 @@ impl Render for MainWindow {
         }
 
         self.active_theme = theme::ThemeColors::resolve(self.theme_mode, window, &self.background_mode);
+        let overlay_mask=u16::from(self.comfort.panel.is_some())
+            | (u16::from(self.show_settings_modal)<<1) | (u16::from(self.tool_dialog.is_some())<<2)
+            | (u16::from(self.show_browser_tools)<<3) | (u16::from(self.show_command_palette)<<4)
+            | (u16::from(self.show_more_menu)<<5) | (u16::from(self.show_filter_menu)<<6)
+            | (u16::from(self.show_inspector)<<7) | (u16::from(self.context_menu.is_some())<<8)
+            | (u16::from(self.quick_look.is_some())<<9) | (u16::from(self.duplicates.is_some())<<10);
+        if overlay_mask!=self.comfort.overlay_mask {
+            self.comfort.overlay_mask=overlay_mask;
+            if self.comfort.panel.is_some(){self.comfort.panel_focus.as_ref().unwrap().focus(window,cx);}
+            else {self.focus_handle.focus(window,cx);}
+        }
+        cx.set_reduce_motion(self.comfort.reduced_motion);
+        if self.comfort.high_contrast { self.active_theme=self.active_theme.with_high_contrast(); }
+        if !self.comfort.halted && !self.comfort.queue.is_empty() && !self.operation.as_ref().is_some_and(|op|op.busy) {
+            cx.defer_in(window,|this,window,cx|this.next_transfer(window,cx));
+        }
+
         let theme = self.active_theme;
 
         if self.appearance_subscription.is_none() {
@@ -4828,7 +4844,8 @@ impl Render for MainWindow {
                     .child(pane),
             )
             .child(status_bar)
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                this.focus_handle.focus(window,cx);
                 if this.row_bounds.values().flatten().any(|bounds| bounds.contains(&event.position)) { return; }
                 if this.other_bounds.is_some_and(|bounds| bounds.contains(&event.position)) {
                     this.activate_other(cx);
@@ -4900,8 +4917,31 @@ impl Render for MainWindow {
                 }
             }))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                let key = ev.keystroke.key.as_str();
-                let modifiers = ev.keystroke.modifiers;
+                if ev.keystroke.key=="tab" && !ev.keystroke.modifiers.control && this.tool_dialog.is_none() && this.server_input.is_none() && this.comfort.capture.is_none() {
+                    if ev.keystroke.modifiers.shift {window.focus_prev(cx);}else{window.focus_next(cx);}
+                    if this.comfort.panel.is_some() {
+                        let panel=this.comfort.panel_focus.as_ref().unwrap();
+                        let first=window.focused(cx);
+                        while !panel.contains_focused(window,cx) {
+                            if ev.keystroke.modifiers.shift {window.focus_prev(cx);}else{window.focus_next(cx);}
+                            if window.focused(cx)==first {panel.focus(window,cx);break;}
+                        }
+                    }
+                    cx.stop_propagation();return;
+                }
+                if matches!(ev.keystroke.key.as_str(),"enter"|"space") && !this.focus_handle.is_focused(window) && !this.comfort.panel_focus.as_ref().is_some_and(|focus|focus.is_focused(window)) && !this.path_editing && this.tool_dialog.is_none() && this.server_input.is_none() && this.comfort.capture.is_none() {return;}
+                if this.comfort_keys(ev,cx) {return;}
+                let mut mapped=ev.keystroke.clone();
+                let browsing=!this.path_editing && this.tool_dialog.is_none() && !this.show_command_palette
+                    && !this.show_settings_modal && this.context_menu.is_none() && this.server_input.is_none();
+                if browsing {
+                    let actual=ev.keystroke.unparse();
+                    if let Some((_,default))=comfort::SHORTCUTS.iter().find(|(name,default)| this.comfort.shortcuts.get(*name).map(String::as_str).unwrap_or(default)==actual) {
+                        mapped=gpui::Keystroke::parse(default).unwrap();
+                    } else if comfort::SHORTCUTS.iter().any(|(name,default)| *default==actual && this.comfort.shortcuts.contains_key(*name)) {return;}
+                }
+                let key = mapped.key.as_str();
+                let modifiers = mapped.modifiers;
 
                 if key == "escape" && cx.stop_active_drag(window) {
                     this.drag_hover = None;
@@ -5073,6 +5113,7 @@ impl Render for MainWindow {
                     return;
                 }
                 if modifiers.control && key == "l" {
+                    this.focus_handle.focus(window,cx);
                     this.path_editing = true;
                     this.path_select_all = false;
                     this.rename_target = None;
@@ -5245,6 +5286,7 @@ impl Render for MainWindow {
             .children(self.render_tool_dialog(&theme, cx))
             .children(self.render_duplicates(&theme, cx))
             .children(self.render_operation(&theme, cx))
+            .children(self.render_comfort(&theme,cx))
             .children(self.render_quick_look(&theme, cx))
             .children(self.render_server(&theme, cx))
             .children(self.render_context_menu(window, cx))

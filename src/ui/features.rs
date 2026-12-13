@@ -244,11 +244,22 @@ impl MainWindow {
                         ),
                     );
                 Self::folder_drop_target(row, target, *theme, cx).on_drag_move(cx.listener(
-                    move |this, event: &gpui::DragMoveEvent<DraggedFile>, _, cx| {
-                        if event.bounds.contains(&event.event.position) && this.active_tab != index
-                        {
-                            this.switch_tab(index, cx);
+                    move |this, event: &gpui::DragMoveEvent<DraggedFile>, window, cx| {
+                        if !event.bounds.contains(&event.event.position) || this.active_tab==index {
+                            if this.comfort.tab_hover.as_ref().is_some_and(|(tab,_)|*tab==index){this.comfort.tab_hover=None;}
+                            return;
                         }
+                        if this.comfort.tab_hover.as_ref().is_some_and(|(tab,_)|*tab==index){return;}
+                        let bounds=event.bounds;
+                        let task=cx.spawn_in(window,async move|view,cx|{
+                            cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+                            let _=cx.update(|window,cx|{
+                                if cx.has_active_drag()&&bounds.contains(&window.mouse_position()) {
+                                    let _=view.update(cx,|this,cx|{this.comfort.tab_hover=None;this.switch_tab(index,cx);});
+                                }
+                            });
+                        });
+                        this.comfort.tab_hover=Some((index,task));
                     },
                 ))
             }))
@@ -274,9 +285,11 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if paths.is_empty() || self.operation.as_ref().is_some_and(|op| op.busy) {
-            return;
+        if paths.is_empty() {return;}
+        if self.operation.as_ref().is_some_and(|op|op.busy) {
+            self.comfort.queue.push_back(TransferRequest{paths,destination,moving});cx.notify();return;
         }
+        self.comfort.retry=None;
         self.operation = Some(TaskState {
             label: if moving {
                 "Moving files"
@@ -351,6 +364,7 @@ impl MainWindow {
                                     op.busy = false;
                                     op.message = Some("Cancelled".into());
                                 }
+                                this.comfort.halted=true;
                                 cx.notify();
                             });
                             return;
@@ -394,8 +408,10 @@ impl MainWindow {
                             jobs::Event::Done {
                                 undo,
                                 errors,
-                                cancelled,
+                                cancelled, failed,
                             } => {
+                                this.comfort.halted=cancelled||!errors.is_empty();
+                                this.comfort.retry=if failed.is_empty(){None}else{Some(TransferRequest{paths:failed,destination:destination.clone(),moving})};
                                 if !undo.is_empty() {
                                     this.undo_stack.push(undo);
                                 }
@@ -705,7 +721,7 @@ impl MainWindow {
                     let path = entry.path();
                     jobs::original_path(&path)
                         .ok()
-                        .map(|original| (path, original))
+                        .map(|original| {let date=jobs::deletion_date(&path).unwrap_or_else(|_| "Unknown".into()); (path, original, date)})
                 })
                 .collect()
         });
@@ -713,7 +729,9 @@ impl MainWindow {
             let origins = task.await;
             let _ = view.update(cx, |this, cx| {
                 if this.in_trash() {
-                    this.trash_origins = origins;
+                    let origins: Vec<(PathBuf,PathBuf,String)>=origins;
+                    this.comfort.trash_dates=origins.iter().map(|(path,_,date)|(path.clone(),date.clone())).collect();
+                    this.trash_origins=origins.into_iter().map(|(path,original,_)|(path,original)).collect();
                     cx.notify();
                 }
             });
@@ -942,12 +960,21 @@ impl MainWindow {
                                             op.cancel.store(true, Ordering::Relaxed);
                                         } else {
                                             this.operation = None;
+                                            this.comfort.retry=None;
+                                            this.comfort.halted=false;
                                         }
                                     }
                                     cx.notify();
                                 })),
                         ),
                 )
+                .when(!self.comfort.queue.is_empty(),|card| card.child(div().text_size(px(12.)).child(format!("{} transfers queued",self.comfort.queue.len()))))
+                .when(!op.busy,|card|card.child(div().flex().gap_2()
+                    .when(self.comfort.retry.is_some(),|row|row.child(theme_button("retry-transfer",ButtonLook::Secondary,theme).child("Retry Failed").on_click(cx.listener(|this,_,window,cx|{
+                        if let Some(request)=this.comfort.retry.take(){this.comfort.halted=false;this.start_transfer(request.paths,request.destination,request.moving,window,cx);}
+                    }))))
+                    .when(!self.comfort.queue.is_empty(),|row|row.child(theme_button("next-transfer",ButtonLook::Secondary,theme).child("Start Next").on_click(cx.listener(|this,_,window,cx|this.next_transfer(window,cx)))))))
+                .when(!self.comfort.queue.is_empty(),|card|card.child(theme_button("clear-transfer-queue",ButtonLook::Ghost,theme).child("Clear Queue").on_click(cx.listener(|this,_,_,cx|{this.comfort.queue.clear();cx.notify();}))))
                 .child(
                     div()
                         .id("operation-detail")

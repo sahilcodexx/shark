@@ -715,6 +715,7 @@ impl MainWindow {
         self.sizes_cancel.store(true, Ordering::Relaxed);
         self.sizes_cancel = Arc::new(AtomicBool::new(false));
         let cancel = self.sizes_cancel.clone();
+        let result_cancel=cancel.clone();
         let paths = self
             .entries
             .iter()
@@ -737,6 +738,7 @@ impl MainWindow {
             .detach();
         cx.spawn(async move |view, cx| {
             while let Ok((path, size)) = receive.recv().await {
+                if result_cancel.load(Ordering::Relaxed) {break;}
                 if view
                     .update(cx, |this, cx| {
                         this.folder_sizes.insert(path, size.ok());
@@ -812,6 +814,9 @@ impl MainWindow {
             .flex_col()
             .gap_1()
             .text_size(px(13.))
+            .child(theme_button("disk-usage",ButtonLook::Ghost,theme).justify_start().child("Disk Usage…").on_click(cx.listener(|this,_,_,cx|{
+                this.show_browser_tools=false;this.comfort.panel=Some(Panel::Disk);this.folder_sizes.clear();this.calculate_sizes(cx);cx.notify();
+            })))
             .child(
                 theme_button("toggle-split", ButtonLook::Ghost, theme)
                     .justify_start()

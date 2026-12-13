@@ -39,6 +39,7 @@ pub enum Event {
         undo: Vec<Undo>,
         errors: Vec<String>,
         cancelled: bool,
+        failed: Vec<PathBuf>,
     },
 }
 
@@ -300,9 +301,11 @@ pub fn run(plans: Vec<Transfer>, moving: bool, cancel: Arc<AtomicBool>, send: im
     };
     let mut undo = Vec::new();
     let mut errors = Vec::new();
+    let mut failed = Vec::new();
     for plan in plans {
         if cancel.load(Ordering::Relaxed) {
-            break;
+            failed.push(plan.source.clone());
+            continue;
         }
         if plan.collision == Collision::Skip {
             progress.items += 1;
@@ -377,6 +380,7 @@ pub fn run(plans: Vec<Transfer>, moving: bool, cancel: Arc<AtomicBool>, send: im
         })();
         if let Err(error) = result {
             errors.push(format!("{}: {error}", plan.source.display()));
+            failed.push(plan.source.clone());
         }
         progress.items += 1;
         progress.report(&plan.target, true);
@@ -385,6 +389,7 @@ pub fn run(plans: Vec<Transfer>, moving: bool, cancel: Arc<AtomicBool>, send: im
         undo,
         errors,
         cancelled: cancel.load(Ordering::Relaxed),
+        failed,
     });
 }
 
@@ -478,6 +483,18 @@ fn percent_encode(bytes: &[u8]) -> String {
     text
 }
 
+pub fn deletion_date(path: &Path) -> Result<String, String> {
+    let name = path.file_name().ok_or("No filename")?;
+    let info = trash_root()
+        .join("info")
+        .join(format!("{}.trashinfo", name.to_string_lossy()));
+    let text = std::fs::read_to_string(info).map_err(|e| e.to_string())?;
+    text.lines()
+        .find_map(|line| line.strip_prefix("DeletionDate="))
+        .map(|s| s.replace('T', " "))
+        .ok_or("Deletion date missing".into())
+}
+
 pub fn original_path(item: &Path) -> Result<PathBuf, String> {
     use std::os::unix::ffi::OsStringExt;
     let root = trash_root();
@@ -561,6 +578,7 @@ mod tests {
             undo: actions,
             errors,
             cancelled: stopped,
+            ..
         } = events.into_inner().unwrap().pop().unwrap()
         else {
             panic!()
@@ -636,5 +654,56 @@ mod tests {
         );
         assert_eq!(source.metadata().unwrap().len(), 512 * 1024);
         assert!(staged.metadata().unwrap().len() < 512 * 1024);
+    }
+    #[test]
+    fn transfer_retry_only_includes_failed_sources() {
+        let root = tempfile::tempdir().unwrap();
+        let good = root.path().join("good");
+        let missing = root.path().join("missing");
+        fs::write(&good, b"data").unwrap();
+        let events = std::cell::RefCell::new(Vec::new());
+        run(
+            vec![
+                Transfer {
+                    source: good.clone(),
+                    target: root.path().join("copied"),
+                    collision: Collision::KeepBoth,
+                },
+                Transfer {
+                    source: missing.clone(),
+                    target: root.path().join("other"),
+                    collision: Collision::KeepBoth,
+                },
+            ],
+            false,
+            Arc::new(AtomicBool::new(false)),
+            |event| events.borrow_mut().push(event),
+        );
+        let Event::Done { failed, errors, .. } = events.into_inner().pop().unwrap() else {
+            panic!()
+        };
+        assert_eq!(failed, vec![missing]);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(fs::read(root.path().join("copied")).unwrap(), b"data");
+        let events = std::cell::RefCell::new(Vec::new());
+        run(
+            vec![Transfer {
+                source: good.clone(),
+                target: root.path().join("cancelled"),
+                collision: Collision::KeepBoth,
+            }],
+            false,
+            Arc::new(AtomicBool::new(true)),
+            |event| events.borrow_mut().push(event),
+        );
+        let Event::Done {
+            failed, cancelled, ..
+        } = events.into_inner().pop().unwrap()
+        else {
+            panic!()
+        };
+        assert!(cancelled);
+        assert_eq!(failed, vec![good]);
+        assert!(!root.path().join("cancelled").exists());
     }
 }
