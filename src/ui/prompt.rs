@@ -38,6 +38,7 @@ pub(crate) fn render_prompt(
         _ => theme::ThemeMode::System,
     };
     let theme = ThemeColors::resolve(mode, window, &config.background_mode);
+    let theme=if config.high_contrast {theme.with_high_contrast()}else{theme};
     let view = cx.new(|cx| SharkPrompt {
         message: message.into(),
         detail: detail.map(str::to_owned),

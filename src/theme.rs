@@ -186,6 +186,15 @@ impl ThemeColors {
         }
     }
 
+    pub fn with_high_contrast(mut self) -> Self {
+        let ink=if self.is_dark {gpui::white()}else{gpui::black()};
+        let surface=if self.is_dark {gpui::rgb(0x101114).into()}else{gpui::white()};
+        self.text_primary=ink;self.text_muted=ink;self.text_faint=ink;
+        self.card=surface;self.sidebar=surface;self.canvas=surface;
+        self.search_border=ink;self.button_border=ink;self.sidebar_border=ink;
+        self
+    }
+
     pub fn resolve(mode: ThemeMode, window: &Window, background_mode: &str) -> Self {
         let is_dark = match mode {
             ThemeMode::Light => false,
@@ -487,6 +496,7 @@ pub fn theme_button(id: impl Into<ElementId>, look: ButtonLook, theme: &ThemeCol
     div()
         .id(id)
         .role(Role::Button)
+        .when(look != ButtonLook::Disabled, |d| d.focusable().tab_stop(true).focus_visible(|style| style.border_2().border_color(theme.accent)))
         .h(px(BUTTON_HEIGHT))
         .px(px(if look == ButtonLook::Ghost { 10. } else { 14. }))
         .flex_shrink_0()
@@ -594,6 +604,10 @@ pub fn icon_button(
     let ink = if active { accent() } else { text_muted() };
 
     base
+        .aria_label(name.replace('-', " "))
+        .focusable()
+        .tab_stop(true)
+        .focus_visible(|style| style.border_2().border_color(accent()))
         .cursor_pointer()
         .when(active, |d| d.bg(selection_fill()))
         .hover(|s| s.bg(hover_fill()).text_color(text_primary()))
