@@ -72,7 +72,7 @@ Delete moves selected items to the XDG data Trash. Shift+Delete requests permane
 
 Restore returns an item to its recorded original location without silently replacing an occupied destination. This implementation does not guarantee every per-volume desktop Trash convention.
 
-Right-click Compress to ZIP or Extract Archive invokes the staged archive workflow. It requires `bsdtar`. Integrated browsing inside archives is not implemented.
+Right-click Compress to ZIP or Extract Archive invokes the staged archive workflow. It requires `bsdtar`. Use Tools → Browse Archive or right-click → Browse Archive to inspect its folder listing without extracting. Open folders, filter names, and choose Extract All explicitly to use the existing staged extraction workflow. Listing requires `bsdtar`, accepts UTF-8 output and uses its display escaping. Previews stop at 50,000 members, 16 MiB of listing output or a 60-second helper timeout; unsafe member paths are rejected. Member files must be extracted before opening.
 
 ## Folder sizes, duplicates and storage
 
@@ -103,3 +103,11 @@ Shared buttons support visible keyboard focus and Enter/Space activation. New ut
 View mode, sorting direction, folders-first and icon zoom are saved per directory. Normal startup restores valid tabs, active tab, scroll positions, split folder and active pane. An explicit folder argument starts there instead. Navigation history, selection, pending transfers and undo records are not restored after process exit.
 
 Settings → Check for Updates supports the Linux x86-64 AppImage. It verifies the published update before replacing the writable image; reopen Shark to use it. It does not install a system package or register desktop launchers. See the [README](../README.md) for packaging and runtime tools.
+
+## Folder comparison and checksums
+
+Tools → Compare Folders starts with two selected directories, or the current and other split-view folders. Edit either path as needed. Quick mode compares paths, types and file sizes: equal sizes are explicitly **unverified**, not proof of identical contents. Enable Verify file contents to stream SHA-256 checks for equal-size regular files. Show all entries includes verified matches; select a result to open its containing folder. Comparison never copies, synchronizes or deletes files.
+
+Each folder inventory is limited to 50,000 entries. Directory symlinks are not followed, special files are skipped, and unreadable paths are reported. Content reads check file metadata before and after hashing. Files can still change after a read; results describe a scan, not an atomic filesystem snapshot.
+
+Tools → SHA-256 Checksum, or Properties → SHA-256, calculates a regular file's digest with byte progress and Copy SHA-256. Paste an optional expected value of exactly 64 hexadecimal characters to verify it. Links and special files are refused. Both comparison and hashing run in the background. Cancel stops work; closing a panel also requests cancellation, and stale worker results cannot replace a newer panel. Editing paths clears previous results.

@@ -58,3 +58,9 @@ Closing/replacing a scan cancels it. Stop Scan keeps partial results; Rescan sta
 ## Validation
 
 Backend tests use temporary fixtures for scanning, cancellation, link handling, folder sizes, duplicate comparison, transfer failures, capacity consistency and mount-root parsing. Broad permission, disconnection, unusual filesystem and large-tree benchmarks still require targeted coverage. See [feature status](FEATURE_STATUS.md).
+
+## Read-only inspection
+
+`filesystem/inspect.rs` provides streamed regular-file SHA-256 checks and bounded recursive comparison. Hash reads use a reusable 128 KiB buffer, refuse symlinks/special files, check metadata around reads and report cancellable byte progress. Folder inventories stop at 50,000 entries per root. Quick comparison labels same-size files unverified; content mode hashes them. Neither mode synchronizes files.
+
+`desktop::archive_members` captures `bsdtar` listing output with cancellation, a timeout and a listing-size limit. Parsing rejects unsafe member paths; the UI builds virtual folder rows without extracting member contents. See [browser tools](BROWSER_TOOLS.md) for limits and usage.

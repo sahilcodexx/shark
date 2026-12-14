@@ -14,7 +14,7 @@ The current package version is **0.1.2**. Startup time, memory use, and cross-di
 - Queued transfers with measured progress, cancellation, conflict choices, and failed-source retry.
 - Recursive filename search, extension/size/date expressions, and saved searches without an indexing daemon.
 - Fixed XDG standard folders, persistent custom pins, tags, mounted volumes, and desktop-assisted network access.
-- Properties, permission editing, thumbnails, Quick Look, archive actions, and a compatible-application chooser.
+- Properties, permission editing, thumbnails, Quick Look, archive browsing/actions, folder comparison, SHA-256 verification, and a compatible-application chooser.
 - Per-folder view preferences, tab/scroll restoration, system appearance, reduced motion, high contrast, and editable shortcuts.
 - A Storage overview with filesystem capacity, cancellable allocated-byte analysis, category review, and cached dither textures with spring-driven widths.
 
@@ -44,7 +44,7 @@ A normal launch restores the previous session. Passing a folder starts there ins
 | Desktop portal service | The fallback Open With chooser |
 | `lsblk`, `udisksctl` | Device discovery and mount/eject requests |
 | `gio` and appropriate GVFS backends | SMB/SFTP connections |
-| `bsdtar` | ZIP creation and supported archive extraction |
+| `bsdtar` | ZIP creation, archive listing and supported extraction |
 | `pdftoppm`, `ffmpeg`, optional `ffmpegthumbnailer` | PDF/video previews and video thumbnails |
 | `xdg-terminal-exec` or a configured/fallback terminal | Opening a shell in the current folder |
 | `curl` | AppImage tool download and in-app update download |

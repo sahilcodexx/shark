@@ -6,7 +6,7 @@ This document describes the current product direction. [Feature status](FEATURE_
 
 ## Scope
 
-Shark supports local directory browsing, tabs, split view, file operations, recursive filename search, previews, sidebar locations, and desktop-assisted network access. Advanced tools include bulk rename, permission editing, duplicate comparison, saved searches, and storage analysis.
+Shark supports local directory browsing, tabs, split view, file operations, recursive filename search, previews, sidebar locations, and desktop-assisted network access. Advanced tools include bulk rename, permission editing, duplicate comparison, saved searches, storage analysis, read-only archive browsing, folder comparison and SHA-256 verification.
 
 The application is not a browser shell and has no mandatory indexing daemon. It uses the existing GPUI renderer for its controls, animations, and dithered storage chart. There is no GTK widget layer or SQLite search database in the current implementation.
 
@@ -43,6 +43,6 @@ Mount authorization, portal availability, graphics drivers, GVFS backends, and o
 
 ## Future work
 
-Optional indexing or content search, redo, persistent operation recovery, archive browsing, additional preview formats, and broader accessibility coverage remain potential work. Creating empty files has a backend helper but is not a documented UI workflow. None of these should be presented as already shipped merely because an earlier blueprint proposed them.
+Optional indexing or content search, redo, persistent operation recovery, additional preview formats, and broader accessibility coverage remain potential work. Creating empty files has a backend helper but is not a documented UI workflow. None of these should be presented as already shipped merely because an earlier blueprint proposed them.
 
 Cloud synchronization, embedded document editing, built-in media playback, heavyweight plugins, and automatic cloud uploads are outside the established scope unless separately requested.

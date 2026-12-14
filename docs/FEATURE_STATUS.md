@@ -13,7 +13,7 @@ This describes the current Rust/GPUI code, not complete parity with another file
 | Search | Recursive filename search, extension/size/date expressions and saved searches | No content search, database or indexing daemon |
 | Previews | Lazy thumbnails, AppImage icon lookup and Quick Look | Format/helper availability and large-file behavior vary |
 | Metadata | Properties, permission edits and background folder sizes | Full owner/group display and filesystem metadata coverage are not guaranteed |
-| Tools | Archive creation/extraction, explicit duplicate review and desktop-assisted network access | No integrated archive browsing; helper/backend availability varies |
+| Tools | Archive browsing/creation/extraction, folder comparison, SHA-256 verification, duplicate review and desktop-assisted network access | Archive browsing is read-only and bounded; comparison does not synchronize; helper/backend availability varies |
 | Storage | Real capacity, allocated-byte category scan, review of largest files, stop/rescan, cached dither textures and retargetable width springs | Categories are estimates; full scans can take time; unusual allocation semantics need testing |
 | Appearance | System/explicit themes, translucent surfaces, themed prompts, high contrast and reduced motion | Native blur depends on compositor; full accessibility audit outstanding |
 | Distribution | Local and CI x86-64 AppImage packaging, supported in-app update path | No universal distro/icon/driver certification; no generic system-package updater |
