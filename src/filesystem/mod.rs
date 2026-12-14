@@ -21,3 +21,5 @@ pub use scanner::{recursive_search_async, scan_directory_async, ScanMessage};
 pub mod applications;
 
 pub mod storage;
+
+pub mod inspect;
