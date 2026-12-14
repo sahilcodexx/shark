@@ -4,6 +4,9 @@
 mod features;
 #[path = "comfort.rs"]
 mod comfort;
+#[path = "inspect.rs"]
+mod inspect;
+use inspect::{Inspection, InspectKind};
 #[path = "storage.rs"]
 mod storage;
 use comfort::{Comfort, Panel, TransferRequest};
@@ -163,6 +166,7 @@ pub struct MainWindow {
     tabs: Vec<Tab>,
     active_tab: usize,
     comfort: Comfort,
+    inspection: Option<Inspection>,
     other_pane: Option<OtherPane>,
     active_on_right: bool,
     pinned: Vec<PathBuf>,
@@ -290,6 +294,7 @@ impl MainWindow {
             selected_index: None,
             selection: BTreeSet::new(), selection_anchor: None,
             tabs: vec![Tab { path: initial_path.clone(), history: NavigationHistory::new(initial_path.clone()), selection: BTreeSet::new(), scroll: UniformListScrollHandle::new() }],
+            inspection: None,
             comfort: Comfort { panel_focus: Some(cx.focus_handle()), shortcuts: cfg.shortcuts.clone(), reduced_motion: cfg.reduced_motion, high_contrast: cfg.high_contrast, ..Comfort::default() },
             active_tab: 0, undo_stack: Vec::new(), operation: None, quick_look: None,
             other_pane: None, active_on_right: false, pinned: cfg.bookmarks.clone(),
@@ -4153,9 +4158,10 @@ impl MainWindow {
         let trash_path = path.clone();
         let in_trash =
             dirs::data_local_dir().is_some_and(|data| path.starts_with(data.join("Trash/files")));
-        let can_extract = self.selection.len() == 1 && (entry.content_type.contains("archive") || entry.content_type.contains("zip"));
+        let browse_path=path.clone();
+        let can_extract = self.selection.len() == 1 && (entry.content_type.contains("archive") || entry.content_type.contains("zip") || [".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".7z"].iter().any(|suffix| entry.path.to_string_lossy().to_ascii_lowercase().ends_with(suffix)));
         let can_rename = self.selection.len() == 1 && !in_trash && path.file_name().is_some_and(|name| name.to_str().is_some());
-        let rows = 14 + usize::from(can_open_with) + usize::from(can_rename) - usize::from(in_trash);
+        let rows = 14 + usize::from(can_extract) + usize::from(can_open_with) + usize::from(can_rename) - usize::from(in_trash);
         let height = px(rows as f32 * 30. + 10.);
 
         Some(
@@ -4233,6 +4239,7 @@ impl MainWindow {
                                 cx.notify();
                             }),
                         ))
+                        .when(can_extract,|menu|menu.child(item("file-menu-browse-archive","Browse Archive…","archive").on_click(cx.listener(move|this,_,_,cx|this.open_inspection(InspectKind::Archive,Some(browse_path.clone()),cx)))))
                         .when(can_open_with, |menu| {
                             menu.child(
                                 item("file-menu-open-with", "Open With…", "app-window").on_click(
@@ -4596,6 +4603,7 @@ impl MainWindow {
             || "folder.svg".into(),
             |entry| format!("{}.svg", entry.icon_name),
         );
+        let checksum_path=path.to_owned();
         div()
             .absolute()
             .inset_0()
@@ -4721,6 +4729,8 @@ impl MainWindow {
                             .py_2()
                             .border_t_1()
                             .border_color(theme.surface_border)
+                            .gap_2()
+                            .when(entry.is_some_and(|entry|!entry.is_directory&&!entry.is_symlink),|row|row.child(theme_button("properties-checksum",ButtonLook::Secondary,theme).child("SHA-256…").on_click(cx.listener(move|this,_,_,cx|this.open_inspection(InspectKind::Checksum,Some(checksum_path.clone()),cx)))))
                             .child(
                                 theme_button("properties-copy-path", ButtonLook::Secondary, theme)
                                     .child("Copy Path")
@@ -4753,10 +4763,10 @@ impl Render for MainWindow {
             | (u16::from(self.show_browser_tools)<<3) | (u16::from(self.show_command_palette)<<4)
             | (u16::from(self.show_more_menu)<<5) | (u16::from(self.show_filter_menu)<<6)
             | (u16::from(self.show_inspector)<<7) | (u16::from(self.context_menu.is_some())<<8)
-            | (u16::from(self.quick_look.is_some())<<9) | (u16::from(self.duplicates.is_some())<<10);
+            | (u16::from(self.quick_look.is_some())<<9) | (u16::from(self.duplicates.is_some())<<10) | (u16::from(self.inspection.is_some())<<11);
         if overlay_mask!=self.comfort.overlay_mask {
             self.comfort.overlay_mask=overlay_mask;
-            if self.comfort.panel.is_some(){self.comfort.panel_focus.as_ref().unwrap().focus(window,cx);}
+            if self.comfort.panel.is_some() || self.inspection.is_some(){self.comfort.panel_focus.as_ref().unwrap().focus(window,cx);}
             else {self.focus_handle.focus(window,cx);}
         }
         if !matches!(self.comfort.panel,Some(Panel::Disk)) {self.comfort.storage=None;}
@@ -4922,7 +4932,7 @@ impl Render for MainWindow {
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key=="tab" && !ev.keystroke.modifiers.control && this.tool_dialog.is_none() && this.server_input.is_none() && this.comfort.capture.is_none() {
                     if ev.keystroke.modifiers.shift {window.focus_prev(cx);}else{window.focus_next(cx);}
-                    if this.comfort.panel.is_some() {
+                    if this.comfort.panel.is_some() || this.inspection.is_some() {
                         let panel=this.comfort.panel_focus.as_ref().unwrap();
                         let first=window.focused(cx);
                         while !panel.contains_focused(window,cx) {
@@ -4933,7 +4943,7 @@ impl Render for MainWindow {
                     cx.stop_propagation();return;
                 }
                 if matches!(ev.keystroke.key.as_str(),"enter"|"space") && !this.focus_handle.is_focused(window) && !this.comfort.panel_focus.as_ref().is_some_and(|focus|focus.is_focused(window)) && !this.path_editing && this.tool_dialog.is_none() && this.server_input.is_none() && this.comfort.capture.is_none() {return;}
-                if this.comfort_keys(ev,cx) {return;}
+                if this.inspection_keys(ev,cx) || this.comfort_keys(ev,cx) {return;}
                 let mut mapped=ev.keystroke.clone();
                 let browsing=!this.path_editing && this.tool_dialog.is_none() && !this.show_command_palette
                     && !this.show_settings_modal && this.context_menu.is_none() && this.server_input.is_none();
@@ -5290,6 +5300,7 @@ impl Render for MainWindow {
             .children(self.render_duplicates(&theme, cx))
             .children(self.render_operation(&theme, cx))
             .children(self.render_comfort(&theme,cx))
+            .children(self.render_inspection(&theme,cx))
             .children(self.render_quick_look(&theme, cx))
             .children(self.render_server(&theme, cx))
             .children(self.render_context_menu(window, cx))

@@ -831,6 +831,8 @@ impl MainWindow {
             .flex_col()
             .gap_1()
             .text_size(px(13.))
+            .children([(0,"Browse Archive…",InspectKind::Archive),(1,"Compare Folders…",InspectKind::Compare),(2,"SHA-256 Checksum…",InspectKind::Checksum)].into_iter().map(|(index,label,kind)|
+                theme_button(("inspect-tool",index as usize),ButtonLook::Ghost,theme).justify_start().child(label).on_click(cx.listener(move|this,_,_,cx|this.open_inspection(kind,None,cx)))))
             .child(
                 theme_button("disk-usage", ButtonLook::Ghost, theme)
                     .justify_start()
