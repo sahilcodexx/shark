@@ -10,7 +10,7 @@ use std::{
 };
 
 pub fn command(command: Command, cancel: &AtomicBool) -> Result<(), String> {
-    run_command(command, None, cancel, None)
+    run_command(command, None, cancel, None, None)
 }
 
 fn run_command(
@@ -18,6 +18,7 @@ fn run_command(
     input: Option<String>,
     cancel: &AtomicBool,
     timeout: Option<Duration>,
+    output: Option<&fs::File>,
 ) -> Result<(), String> {
     let error_file = tempfile::tempfile().map_err(|e| e.to_string())?;
     let mut child = command
@@ -26,7 +27,10 @@ fn run_command(
         } else {
             Stdio::null()
         })
-        .stdout(Stdio::null())
+        .stdout(match output {
+            Some(file) => Stdio::from(file.try_clone().map_err(|e| e.to_string())?),
+            None => Stdio::null(),
+        })
         .stderr(error_file.try_clone().map_err(|e| e.to_string())?)
         .spawn()
         .map_err(|e| format!("Could not start the desktop tool: {e}"))?;
@@ -38,6 +42,15 @@ fn run_command(
     }
     let started = std::time::Instant::now();
     loop {
+        if output.is_some_and(|file| {
+            file.metadata()
+                .map(|m| m.len() > 16 * 1024 * 1024)
+                .unwrap_or(true)
+        }) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Archive listing exceeds the 16 MiB preview limit".into());
+        }
         if timeout.is_some_and(|limit| started.elapsed() >= limit) {
             let _ = child.kill();
             let _ = child.wait();
@@ -65,6 +78,70 @@ fn run_command(
         }
         std::thread::sleep(Duration::from_millis(40));
     }
+}
+
+#[derive(Clone)]
+pub struct ArchiveMember {
+    pub path: PathBuf,
+    pub directory: bool,
+}
+pub fn archive_members(path: &Path, cancel: &AtomicBool) -> Result<Vec<ArchiveMember>, String> {
+    use std::io::{Read, Seek};
+    let mut output = tempfile::tempfile().map_err(|e| e.to_string())?;
+    let mut cmd = Command::new("bsdtar");
+    cmd.arg("-tf").arg(path);
+    run_command(
+        cmd,
+        None,
+        cancel,
+        Some(Duration::from_secs(60)),
+        Some(&output),
+    )?;
+    output.rewind().map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    output
+        .take(16 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > 16 * 1024 * 1024 {
+        return Err("Archive listing exceeds the 16 MiB preview limit".into());
+    }
+    let text = String::from_utf8(bytes).map_err(|_| "Archive member names are not valid UTF-8")?;
+    parse_archive_members(&text, cancel)
+}
+
+fn parse_archive_members(text: &str, cancel: &AtomicBool) -> Result<Vec<ArchiveMember>, String> {
+    let mut members = Vec::new();
+    for line in text.lines() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Cancelled".into());
+        }
+        let path = PathBuf::from(line);
+        if path.components().any(|c| {
+            !matches!(
+                c,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        }) {
+            return Err("Archive contains an unsafe member path".into());
+        }
+        let path = path
+            .components()
+            .filter(|c| matches!(c, std::path::Component::Normal(_)))
+            .collect::<PathBuf>();
+        if !path.as_os_str().is_empty() {
+            members.push(ArchiveMember {
+                path,
+                directory: line.ends_with('/'),
+            });
+        }
+        if members.len() > 50_000 {
+            return Err("Archive has more than 50,000 entries; preview is limited".into());
+        }
+    }
+    members.sort_by(|a, b| a.path.cmp(&b.path));
+    members.dedup_by(|a, b| a.path == b.path && a.directory == b.directory);
+    Ok(members)
 }
 
 pub fn archive(
@@ -206,7 +283,7 @@ pub fn mount_drive(device: &str, unmount: bool, cancel: &AtomicBool) -> Result<(
     cmd.arg(if unmount { "unmount" } else { "mount" })
         .arg("-b")
         .arg(device);
-    run_command(cmd, None, cancel, Some(Duration::from_secs(60)))
+    run_command(cmd, None, cancel, Some(Duration::from_secs(60)), None)
 }
 
 pub fn open_drive(device: &str, cancel: &AtomicBool) -> Result<PathBuf, String> {
@@ -268,7 +345,7 @@ pub fn connect(uri: &str, password: &str, cancel: &AtomicBool) -> Result<(), Str
     };
     let mut cmd = Command::new("gio");
     cmd.env("LC_ALL", "C").args(["mount", uri]);
-    run_command(cmd, input, cancel, None)
+    run_command(cmd, input, cancel, None, None)
 }
 
 pub enum Preview {
@@ -419,10 +496,43 @@ mod volume_tests {
                 command,
                 None,
                 &AtomicBool::new(false),
-                Some(Duration::from_millis(10))
+                Some(Duration::from_millis(10)),
+                None,
             )
             .unwrap_err()
             .contains("timed out")
         );
+    }
+    #[test]
+    fn archive_preview_is_read_only_and_preserves_empty_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        fs::create_dir_all(source.join("empty")).unwrap();
+        fs::write(source.join("note.txt"), b"hello").unwrap();
+        let file = archive(&[source], root.path(), false, &AtomicBool::new(false)).unwrap();
+        let before = fs::read_dir(root.path()).unwrap().count();
+        let members = archive_members(&file, &AtomicBool::new(false)).unwrap();
+        assert!(
+            members
+                .iter()
+                .any(|m| m.path == Path::new("source/empty") && m.directory)
+        );
+        assert!(
+            members
+                .iter()
+                .any(|m| m.path == Path::new("source/note.txt") && !m.directory)
+        );
+        assert_eq!(before, fs::read_dir(root.path()).unwrap().count());
+    }
+    #[test]
+    fn archive_preview_rejects_traversal_and_limits_entry_count() {
+        let cancel = AtomicBool::new(false);
+        assert!(parse_archive_members("../escape\n", &cancel).is_err());
+        assert!(parse_archive_members("/absolute\n", &cancel).is_err());
+        assert!(parse_archive_members("safe\n", &AtomicBool::new(true)).is_err());
+        let many = (0..50_001)
+            .map(|n| format!("file-{n}\n"))
+            .collect::<String>();
+        assert!(parse_archive_members(&many, &cancel).is_err());
     }
 }
