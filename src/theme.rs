@@ -792,3 +792,14 @@ pub fn glass_icon_button(
         .active(|s| s.bg(glass_button_active()))
         .child(icon(name, 14.).text_color(if active { text_primary() } else { ink }))
 }
+
+/// Shared command row for Tools, toolbar and file menus.
+pub fn menu_item(id: impl Into<ElementId>, label: impl Into<gpui::SharedString>, glyph: &'static str, shortcut: Option<String>, enabled: bool, theme: &ThemeColors) -> Stateful<Div> {
+    theme_button(id, if enabled {ButtonLook::Ghost} else {ButtonLook::Disabled}, theme)
+        .w_full().h(px(32.)).px_2().gap_2().rounded(px(6.)).justify_start()
+        .text_size(px(TEXT_BODY)).text_color(if enabled {theme.text_primary}else{theme.text_faint})
+        .child(icon(glyph,14.).flex_shrink_0().text_color(theme.text_muted))
+        .child(div().flex_1().min_w_0().child(label.into()))
+        .when_some(shortcut, |row, key| row.child(div().flex_shrink_0().text_size(px(11.)).text_color(theme.text_muted)
+            .child(key.split('-').map(|part|match part {"ctrl"=>"Ctrl".into(),"alt"=>"Alt".into(),"shift"=>"Shift".into(),"delete"=>"Del".into(),"left"=>"←".into(),"right"=>"→".into(),"up"=>"↑".into(),other=>other.to_uppercase()}).collect::<Vec<String>>().join("+"))))
+}
