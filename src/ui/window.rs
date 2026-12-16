@@ -7,6 +7,8 @@ mod comfort;
 #[path = "inspect.rs"]
 mod inspect;
 use inspect::{Inspection, InspectKind};
+#[path = "scrollbar.rs"]
+mod scrollbar;
 #[path = "storage.rs"]
 mod storage;
 use comfort::{Comfort, Panel, TransferRequest};
@@ -167,6 +169,15 @@ pub struct MainWindow {
     active_tab: usize,
     comfort: Comfort,
     inspection: Option<Inspection>,
+    tools_bounds: Option<gpui::Bounds<gpui::Pixels>>,
+    settings_page: usize,
+    compact_sidebar: bool,
+    settings_height: f32,
+    settings_chrome: f32,
+    settings_scroll: gpui::ScrollHandle,
+    shortcut_scroll: gpui::ScrollHandle,
+    scrollbar_drag: Option<scrollbar::ScrollDrag>,
+    settings_sizes: [Option<((i32, i32), f32)>; 5],
     other_pane: Option<OtherPane>,
     active_on_right: bool,
     pinned: Vec<PathBuf>,
@@ -295,6 +306,15 @@ impl MainWindow {
             selection: BTreeSet::new(), selection_anchor: None,
             tabs: vec![Tab { path: initial_path.clone(), history: NavigationHistory::new(initial_path.clone()), selection: BTreeSet::new(), scroll: UniformListScrollHandle::new() }],
             inspection: None,
+            tools_bounds: None,
+            settings_page: 0,
+            compact_sidebar: false,
+            settings_height: 334.,
+            settings_chrome: 106.,
+            settings_scroll: gpui::ScrollHandle::new(),
+            shortcut_scroll: gpui::ScrollHandle::new(),
+            scrollbar_drag: None,
+            settings_sizes: [None; 5],
             comfort: Comfort { panel_focus: Some(cx.focus_handle()), shortcuts: cfg.shortcuts.clone(), reduced_motion: cfg.reduced_motion, high_contrast: cfg.high_contrast, ..Comfort::default() },
             active_tab: 0, undo_stack: Vec::new(), operation: None, quick_look: None,
             other_pane: None, active_on_right: false, pinned: cfg.bookmarks.clone(),
@@ -403,6 +423,7 @@ impl MainWindow {
 
     /// Navigate to a new directory path and start scanning.
     pub fn navigate_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.compact_sidebar=false;
         if path != self.current_path { self.save_config(); }
         // Cancel any active directory scanner
         self.scan_cancellable.store(true, Ordering::Relaxed);
@@ -921,9 +942,6 @@ impl MainWindow {
         let can_back = self.history.can_go_back();
         let can_forward = self.history.can_go_forward();
         let window_width = self.window_size.0 as f32;
-        let location_center = window_width / 2. - theme::SIDEBAR_PANEL_WIDTH - 20.;
-        // Reserve room for the right toolbar cluster before sizing the centered pill.
-        let location_width = (window_width - 920.).clamp(0., 460.);
         let divider = || {
             div()
                 .w(px(1.))
@@ -933,19 +951,22 @@ impl MainWindow {
 
         div()
             .relative()
-            .h(px(TITLE_BAR_HEIGHT))
+            .h(px(if window_width < 900. {88.} else {TITLE_BAR_HEIGHT}))
             .flex_shrink_0()
             .px_3()
             .flex()
+            .when(window_width < 900., |d| d.flex_wrap())
             .items_center()
             .justify_between()
-            .gap_3()
+            .gap_2()
             // Left navigation cluster: Back / Forward in joint capsule + Folder title
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
+                    .when(window_width < 700., |nav| nav.child(icon_button("compact-locations", "sidebar-left", self.compact_sidebar, true).aria_label("Show locations")
+                        .on_click(cx.listener(|this,_,_,cx|{this.compact_sidebar=!this.compact_sidebar;cx.notify();}))))
                     .child(
                         theme::macos_capsule_container("nav-segment", theme)
                             .child(
@@ -960,21 +981,16 @@ impl MainWindow {
                     )
             )
             .child(
-                div().flex_1().min_w_0().max_w(px(460.))
-                    .when(location_width >= 180., |d| {
-                        d.absolute()
-                            .left(px(location_center - location_width / 2.))
-                            .top(px((TITLE_BAR_HEIGHT - theme::BUTTON_HEIGHT) / 2.))
-                            .w(px(location_width))
-                    })
+                div().flex_1().min_w(px(80.)).max_w(px(460.))
                     .child(self.render_location_bar(theme, cx)),
             )
             // Right controls cluster: Joint Capsules + Search Bar (matching macOS Finder in Image 2)
             .child(
                 div()
-                    .flex()
+                    .flex().flex_shrink_0()
+                    .when(window_width < 900., |d| d.w_full().justify_between())
                     .items_center()
-                    .gap_2p5()
+                    .gap_2()
                     // 1. Segmented View Mode Switcher [ ⊞ | ≡ ]
                     .child(
                         theme::macos_joint_container("view-switcher-seg", theme)
@@ -1033,15 +1049,39 @@ impl MainWindow {
                                 })),
                             ),
                     )
+                    .child(
+                        theme_button("browser-tools", ButtonLook::Secondary, theme)
+                            .aria_label("Tools")
+                            .relative()
+                            .child(gpui::canvas({
+                                let view = cx.weak_entity();
+                                move |bounds, _, cx| {
+                                    if let Some(view) = view.upgrade() {
+                                        view.update(cx, |this, _| this.tools_bounds = Some(bounds));
+                                    }
+                                }
+                            }, |_, _, _, _| {}).absolute().inset_0())
+                            .bg(if self.show_browser_tools { theme.selection } else { theme.button_fill })
+                            .child(theme::icon("tool-box", 15.))
+                            .when(window_width >= 1000., |d| d.child("Tools"))
+                            .when(window_width >= 1000., |d| d.child(theme::icon("chevron-down-hi", 11.)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_browser_tools = !this.show_browser_tools;
+                                this.show_more_menu = false;
+                                this.show_filter_menu = false;
+                                cx.notify();
+                            })),
+                    )
                     // 3. macOS Finder-style search capsule
                     .child(
                         div()
                             .id("macos-search-bar")
-                            .w(px(230.))
-                            .min_w(px(150.))
+                            .w(px(if window_width >= 1250. { 180. } else { 32. }))
+                            .min_w(px(32.))
                             .flex_shrink_1()
                             .h(px(theme::BUTTON_HEIGHT))
-                            .px_3()
+                            .px(px(if window_width >= 1250. {12.}else{8.}))
+                            .aria_label("Search files and folders")
                             .bg(theme.search_fill)
                             .rounded_full()
                             .border_1()
@@ -1057,7 +1097,7 @@ impl MainWindow {
                                 this.open_command_palette(None, cx);
                             }))
                             .child(theme::icon("search", 13.).text_color(theme.text_muted))
-                            .child(
+                            .when(window_width >= 1250., |search| search.child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
@@ -1065,7 +1105,7 @@ impl MainWindow {
                                     .text_size(px(theme::TEXT_SMALL))
                                     .text_color(theme.text_muted)
                                     .child(if self.search_query.is_empty() { "Search".to_string() } else { self.search_query.clone() }),
-                            ),
+                            )),
                     ),
             )
     }
@@ -1245,15 +1285,24 @@ impl MainWindow {
         theme: &theme::ThemeColors,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let measured_view = cx.weak_entity();
+        let measured_scroll = self.settings_scroll.clone();
+        let chrome_view = cx.weak_entity();
+        let top = (self.window_size.1 as f32 * 0.14).clamp(16., 100.);
+        let target_height = self.settings_height;
         div()
             .id("settings-modal-backdrop")
             .absolute()
             .inset_0()
+            .occlude()
+            .track_focus(self.comfort.panel_focus.as_ref().unwrap())
+            .tab_group()
             .bg(gpui::rgba(0x00000055))
             .flex()
-            .items_center()
+            .items_start()
             .justify_center()
             .p_4()
+            .pt(px(top))
             .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _, _, cx| {
                 this.show_settings_modal = false;
@@ -1262,9 +1311,9 @@ impl MainWindow {
             .child(
                 div()
                     .id("settings-modal-content")
-                    .w(px(560.))
+                    .w(px(640.))
                     .max_w_full()
-                    .max_h_full()
+                    .max_h(px((self.window_size.1 as f32 - top - 16.).min(720.).max(100.)))
                     .bg(if theme.is_dark {
                         gpui::rgb(0x202126)
                     } else {
@@ -1277,7 +1326,16 @@ impl MainWindow {
                     .flex()
                     .flex_col()
                     .overflow_hidden()
+                    .relative()
                     .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(
+                        div().absolute().top_0().left_0().right_0().flex().flex_col()
+                            .on_children_prepainted(move |bounds, window, cx| {
+                                if bounds.len() >= 2 {
+                                    let height=f32::from(bounds[1].bottom()-bounds[0].top());
+                                    if let Some(view)=chrome_view.upgrade(){view.update(cx,|this,cx|{if (this.settings_chrome-height).abs()>0.5{this.settings_chrome=height;let view=cx.weak_entity();window.on_next_frame(move|_,cx|{if let Some(view)=view.upgrade(){view.update(cx,|_,cx|cx.notify());}});}});}
+                                }
+                            })
                     .child(
                         div()
                             .h(px(60.))
@@ -1302,23 +1360,45 @@ impl MainWindow {
                                 ),
                             ),
                     )
-                    .child(
+                    .child(div().px_5().pb_3().flex().flex_wrap().gap_1()
+                        .children(["Appearance", "Browsing", "Accessibility", "Updates", "Shortcuts"].into_iter().enumerate().map(|(index,label)| {
+                            theme_button(("settings-section",index),ButtonLook::Ghost,theme).rounded(px(7.)).h(px(34.)).text_size(px(13.))
+                                .text_color(if self.settings_page==index{theme.text_primary}else{theme.text_muted})
+                                .font_weight(if self.settings_page==index{gpui::FontWeight::SEMIBOLD}else{gpui::FontWeight::NORMAL})
+                                .when(self.settings_page==index,|d|d.bg(theme.button_fill).border_1().border_color(theme.button_border))
+                                .child(label).on_click(cx.listener(move|this,_,_,cx|{this.settings_page=index;if let Some((size,height))=this.settings_sizes[index] {if size==this.window_size {this.settings_height=height;}}this.comfort.capture=None;this.comfort.error=None;cx.notify();}))
+                        })))
+                    .child(self.scroll_region("settings-rail",
                         div()
-                            .id("settings-scroll")
+                            .on_children_prepainted(move |mut bounds, window, cx| {
+                                // Tracked scroll containers keep child bounds in the scroll handle.
+                                if bounds.is_empty() {bounds=(0..).map_while(|index|measured_scroll.bounds_for_item(index)).collect();}
+                                if let (Some(first), Some(last)) = (bounds.first(), bounds.last()) {
+                                    let content = f32::from(last.bottom() - first.top());
+                                    if let Some(view) = measured_view.upgrade() {
+                                        view.update(cx, |this, cx| {
+                                            let height=content+this.settings_chrome+22.;
+                                            this.settings_sizes[this.settings_page] = Some((this.window_size, height));
+                                            if (this.settings_height - height).abs() > 0.5 {
+                                                this.settings_height = height;
+                                                let view=cx.weak_entity();
+                                                window.on_next_frame(move |_,cx| {if let Some(view)=view.upgrade(){view.update(cx,|_,cx|cx.notify());}});
+                                            }
+                                        });
+                                    }
+                                }
+                            })
+                            .id("settings-scroll").track_scroll(&self.settings_scroll)
+                            .min_h_0()
+                            .max_h(px((self.window_size.1 as f32 - top - self.settings_chrome - 48.).clamp(60.,500.)))
                             .overflow_y_scroll()
                             .px_5()
                             .pb_5()
-                            .child(self.render_update_settings(theme, cx))
-                            .child(self.render_comfort_settings(theme, cx))
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(theme.text_muted)
-                                    .mt_4()
-                                    .mb_2()
-                                    .child("Appearance"),
-                            )
+                            .when(self.settings_page == 4, |body| body.child(self.render_shortcut_settings(theme,cx)))
+                            .when(self.settings_page == 3, |body| body.child(self.render_update_settings(theme, cx)))
+                            .when(self.settings_page == 2, |body| body.child(self.render_comfort_settings(theme, cx)))
+                            .when(self.settings_page == 0, |body| body
+
                             .child(
                                 div()
                                     .rounded(px(10.))
@@ -1328,7 +1408,7 @@ impl MainWindow {
                                     .overflow_hidden()
                                     .children(vec![
                                         div()
-                                            .min_h(px(64.))
+                                            .min_h(px(60.))
                                             .px_4()
                                             .py_3()
                                             .flex()
@@ -1351,7 +1431,7 @@ impl MainWindow {
                                                     )
                                                     .child(
                                                         div()
-                                                            .text_size(px(11.))
+                                                            .text_size(px(12.))
                                                             .text_color(theme.text_muted)
                                                             .child("Choose the window background"),
                                                     ),
@@ -1407,7 +1487,7 @@ impl MainWindow {
                                             )
                                             .into_any_element(),
                                         div()
-                                            .min_h(px(64.))
+                                            .min_h(px(60.))
                                             .px_4()
                                             .py_3()
                                             .flex()
@@ -1430,7 +1510,7 @@ impl MainWindow {
                                                     )
                                                     .child(
                                                         div()
-                                                            .text_size(px(11.))
+                                                            .text_size(px(12.))
                                                             .text_color(theme.text_muted)
                                                             .child("Size of files in grid view"),
                                                     ),
@@ -1495,7 +1575,7 @@ impl MainWindow {
                                             )
                                             .into_any_element(),
                                         div()
-                                            .min_h(px(64.))
+                                            .min_h(px(60.))
                                             .px_4()
                                             .py_3()
                                             .flex()
@@ -1518,7 +1598,7 @@ impl MainWindow {
                                                     )
                                                     .child(
                                                         div()
-                                                            .text_size(px(11.))
+                                                            .text_size(px(12.))
                                                             .text_color(theme.text_muted)
                                                             .child("Interface font size"),
                                                     ),
@@ -1592,15 +1672,9 @@ impl MainWindow {
                                             .into_any_element(),
                                     ]),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(theme.text_muted)
-                                    .mt_4()
-                                    .mb_2()
-                                    .child("Browsing"),
                             )
+                            .when(self.settings_page == 1, |body| body
+
                             .child(
                                 div()
                                     .rounded(px(10.))
@@ -1610,7 +1684,7 @@ impl MainWindow {
                                     .overflow_hidden()
                                     .children(vec![
                                         div()
-                                            .min_h(px(64.))
+                                            .min_h(px(60.))
                                             .px_4()
                                             .py_3()
                                             .flex()
@@ -1633,7 +1707,7 @@ impl MainWindow {
                                                     )
                                                     .child(
                                                         div()
-                                                            .text_size(px(11.))
+                                                            .text_size(px(12.))
                                                             .text_color(theme.text_muted)
                                                             .child(
                                                                 "Show files beginning with a dot",
@@ -1675,7 +1749,7 @@ impl MainWindow {
                                             )
                                             .into_any_element(),
                                         div()
-                                            .min_h(px(64.))
+                                            .min_h(px(60.))
                                             .px_4()
                                             .py_3()
                                             .flex()
@@ -1698,7 +1772,7 @@ impl MainWindow {
                                                     )
                                                     .child(
                                                         div()
-                                                            .text_size(px(11.))
+                                                            .text_size(px(12.))
                                                             .text_color(theme.text_muted)
                                                             .child("Group folders above files"),
                                                     ),
@@ -1741,7 +1815,7 @@ impl MainWindow {
                                             )
                                             .into_any_element(),
                                         div()
-                                            .min_h(px(64.))
+                                            .min_h(px(60.))
                                             .px_4()
                                             .py_3()
                                             .flex()
@@ -1764,7 +1838,7 @@ impl MainWindow {
                                                     )
                                                     .child(
                                                         div()
-                                                            .text_size(px(11.))
+                                                            .text_size(px(12.))
                                                             .text_color(theme.text_muted)
                                                             .child("Preview images and videos"),
                                                     ),
@@ -1808,7 +1882,7 @@ impl MainWindow {
                             .child(
                                 div().mt_4().child(
                                     div()
-                                        .min_h(px(64.))
+                                        .min_h(px(60.))
                                         .px_4()
                                         .py_3()
                                         .flex()
@@ -1831,7 +1905,7 @@ impl MainWindow {
                                                 )
                                                 .child(
                                                     div()
-                                                        .text_size(px(11.))
+                                                        .text_size(px(12.))
                                                         .text_color(theme.text_muted)
                                                         .child(
                                                             "Open a shell in the current folder",
@@ -1852,7 +1926,15 @@ impl MainWindow {
                                             .child("Open Terminal"),
                                         ),
                                 ),
-                            ),
+                            )
+                            )
+                    .into_any_element(), self.settings_scroll.clone(), theme, cx))
+                    )
+                    .with_spring(
+                        "settings-resize",
+                        gpui::SpringAnimation::new(gpui::SpringConfig::new(300., 34., 1.))
+                            .to(target_height).from(target_height).with_epsilon(0.1),
+                        |card, height| card.h(px(height.max(1.))),
                     ),
             )
             .into_any_element()
@@ -2199,8 +2281,8 @@ impl MainWindow {
             .flex()
             .items_start()
             .justify_end()
-            .pt(px(48.))
-            .pr(px(180.))
+            .pt(px(if self.window_size.0 < 900 {96.} else {48.}))
+            .pr(px(if self.window_size.0 < 1250 {16.} else {200.}))
             .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _, _, cx| {
                 this.show_more_menu = false;
@@ -2210,17 +2292,18 @@ impl MainWindow {
                 div()
                     .id("more-menu-card")
                     .relative()
-                    .w(px(250.))
-                    .bg(popover_card_bg)
+                    .w(px(264.))
+                    .bg(Hsla {a: 1., ..popover_card_bg})
                     .border_1()
                     .border_color(popover_border)
                     .shadow(theme::popover_shadows(theme))
                     .rounded(px(14.))
-                    .overflow_hidden()
-                    .p_2p5()
+                    .max_h(px((self.window_size.1 as f32 - if self.window_size.0 < 900 {112.} else {64.}).max(80.)))
+                    .overflow_y_scroll()
+                    .p(px(6.))
                     .flex()
                     .flex_col()
-                    .gap_1()
+                    .gap(px(1.))
                     .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
                     .on_click(|_, _, cx| cx.stop_propagation())
                     // 1. Appearance / Theme Section
@@ -2330,266 +2413,20 @@ impl MainWindow {
                     )
                     // Divider
                     .child(div().h(px(1.)).mx_1().my_1().bg(theme.surface_border))
-                    // 2. View Options
-                    .child(
-                        div()
-                            .id("more-opt-view-mode")
-                            .h(px(30.))
-                            .px_2()
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .hover(|s| s.bg(theme.sidebar_hover))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_more_menu = false;
-                                let next = if this.view_mode == ViewMode::Grid { ViewMode::List } else { ViewMode::Grid };
-                                this.set_view_mode(next, cx);
-                            }))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2p5()
-                                    .child(icon(view_mode_icon, 14.).text_color(theme.text_muted))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.5))
-                                            .text_color(theme.text_primary)
-                                            .child(view_mode_text),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(theme.text_faint)
-                                    .child("Ctrl+V"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("more-opt-hidden")
-                            .h(px(30.))
-                            .px_2()
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .hover(|s| s.bg(theme.sidebar_hover))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_more_menu = false;
-                                this.show_hidden = !this.show_hidden;
-                                this.refresh_other(cx);
-                                this.sort_and_filter();
-                                cx.notify();
-                            }))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2p5()
-                                    .child(icon("eye", 14.).text_color(theme.text_muted))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.5))
-                                            .text_color(theme.text_primary)
-                                            .child(hidden_text),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(theme.text_faint)
-                                    .child("Ctrl+H"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("more-opt-inspector")
-                            .h(px(30.))
-                            .px_2()
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .hover(|s| s.bg(theme.sidebar_hover))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_more_menu = false;
-                                this.toggle_inspector(cx);
-                            }))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2p5()
-                                    .child(icon("sliders", 14.).text_color(theme.text_muted))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.5))
-                                            .text_color(theme.text_primary)
-                                            .child(inspector_text),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(theme.text_faint)
-                                    .child("Ctrl+I"),
-                            ),
-                    )
-                    // Divider
-                    .child(div().h(px(1.)).mx_1().my_1().bg(theme.surface_border))
-                    // 3. Actions
-                    .child(
-                        div()
-                            .id("more-opt-new-folder")
-                            .h(px(30.))
-                            .px_2()
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .hover(|s| s.bg(theme.sidebar_hover))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_more_menu = false;
-                                this.create_new_folder(cx);
-                            }))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2p5()
-                                    .child(icon("add-01", 14.).text_color(theme.text_muted))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.5))
-                                            .text_color(theme.text_primary)
-                                            .child("New Folder"),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(theme.text_faint)
-                                    .child("Ctrl+N"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("more-opt-terminal")
-                            .h(px(30.))
-                            .px_2()
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .hover(|s| s.bg(theme.sidebar_hover))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_more_menu = false;
-                                open_in_terminal(&this.current_path);
-                                cx.notify();
-                            }))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2p5()
-                                    .child(icon("terminal", 14.).text_color(theme.text_muted))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.5))
-                                            .text_color(theme.text_primary)
-                                            .child("Open in Terminal"),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(theme.text_faint)
-                                    .child("Ctrl+T"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("more-opt-refresh")
-                            .h(px(30.))
-                            .px_2()
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .hover(|s| s.bg(theme.sidebar_hover))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_more_menu = false;
-                                this.refresh(cx);
-                            }))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2p5()
-                                    .child(icon("rotate-cw", 14.).text_color(theme.text_muted))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.5))
-                                            .text_color(theme.text_primary)
-                                            .child("Refresh Directory"),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(theme.text_faint)
-                                    .child("Ctrl+R"),
-                            ),
-                    )
-                    // Divider
-                    .child(div().h(px(1.)).mx_1().my_1().bg(theme.surface_border))
-                    // 4. Settings
-                    .child(
-                        div()
-                            .id("more-opt-settings")
-                            .h(px(30.))
-                            .px_2()
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .hover(|s| s.bg(theme.sidebar_hover))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_more_menu = false;
-                                this.show_settings_modal = true;
-                                cx.notify();
-                            }))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2p5()
-                                    .child(icon("settings", 14.).text_color(theme.text_muted))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.5))
-                                            .text_color(theme.text_primary)
-                                            .child("Settings & Preferences..."),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(theme.text_faint)
-                                    .child("Ctrl+,"),
-                            ),
-                    ),
-            )
-            .into_any_element()
+                    .children([
+                        ("more-view",view_mode_text,view_mode_icon,None,PaletteAction::ToggleViewMode),
+                        ("more-hidden",hidden_text,"eye",Some("Hidden files"),PaletteAction::ToggleHidden),
+                        ("more-properties",inspector_text,"sliders",Some("Properties"),PaletteAction::ToggleInspector),
+                        ("more-folder","New Folder","folder-01",Some("New folder"),PaletteAction::NewFolder),
+                        ("more-terminal","Open Terminal","terminal",None,PaletteAction::OpenTerminal),
+                        ("more-refresh","Refresh","rotate-cw",Some("Refresh"),PaletteAction::Refresh),
+                        ("more-settings","Settings…","settings",None,PaletteAction::OpenSettings),
+                    ].into_iter().map(|(id,label,glyph,command,action)| {
+                        let key=command.and_then(|name|comfort::SHORTCUTS.iter().find(|(key,_)|*key==name).map(|(_,default)|self.comfort.shortcuts.get(name).map(String::as_str).unwrap_or(default).to_owned()));
+                        let enabled = !matches!(action,PaletteAction::ToggleInspector) || self.selected_index.is_some();
+                        theme::menu_item(id,label,glyph,key,enabled,theme).on_click(cx.listener(move|this,_,_,cx|{if enabled {this.show_more_menu=false;this.execute_palette_action(action.clone(),cx);}}))
+                    })),
+            ).into_any_element()
     }
 
     fn render_active_filters_bar(&self, theme: &theme::ThemeColors, cx: &mut Context<Self>) -> Div {
@@ -3661,10 +3498,11 @@ impl MainWindow {
                 let target = path.clone();
 
                 let theme_selection = theme.selection;
+                let drop_accent = theme.accent;
                 let row = div().id(ElementId::from(id));
                 let row = if id == "place-trash" {
-                    row.drag_over::<DraggedFile>(move |style, _, _, _| style.bg(theme_selection))
-                        .drag_over::<gpui::ExternalPaths>(move |style, _, _, _| style.bg(theme_selection))
+                    row.drag_over::<DraggedFile>(move |style, _, _, _| style.bg(theme_selection).border_2().border_color(drop_accent))
+                        .drag_over::<gpui::ExternalPaths>(move |style, _, _, _| style.bg(theme_selection).border_2().border_color(drop_accent))
                         .on_drop(cx.listener(|this, files: &gpui::ExternalPaths, window, cx| {
                             this.confirm_trash_paths(files.paths().to_vec(), window, cx);
                         }))
@@ -3864,7 +3702,7 @@ impl MainWindow {
                     .flex_col()
                     .overflow_hidden()
                     .child(header_row)
-                    .child(list)
+                    .child(self.scroll_region("file-list-rail", list.into_any_element(), self.scroll_handle.0.borrow().base_handle.clone(), theme, cx).flex_1())
                     .into_any_element()
             }
             ViewMode::Grid => {
@@ -3890,7 +3728,7 @@ impl MainWindow {
                     .flex()
                     .flex_col()
                     .overflow_hidden()
-                    .child(grid)
+                    .child(self.scroll_region("file-grid-rail", grid.into_any_element(), self.scroll_handle.0.borrow().base_handle.clone(), theme, cx).flex_1())
                     .into_any_element()
             }
         }
@@ -3948,12 +3786,12 @@ impl MainWindow {
         Self::drop_target(element, destination, cx)
             .drag_over::<DraggedFile>(move |style, file, _, _| {
                 if hover_path != file.path && file.path.parent() != Some(hover_path.as_path()) {
-                    style.bg(theme.selection)
+                    style.bg(theme.selection).border_2().border_color(theme.accent)
                 } else {
                     style
                 }
             })
-            .drag_over::<gpui::ExternalPaths>(move |style, _, _, _| style.bg(theme.selection))
+            .drag_over::<gpui::ExternalPaths>(move |style, _, _, _| style.bg(theme.selection).border_2().border_color(theme.accent))
     }
 
     fn spring_open_folder(
@@ -4036,6 +3874,7 @@ impl MainWindow {
         element: gpui::Stateful<Div>, entry: &FileEntry, thumbnail: Option<PathBuf>,
         theme: theme::ThemeColors, cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
+        // GPUI captures the base cursor for dragging; row hover keeps the normal arrow.
         let file = DraggedFile {
             paths: std::rc::Rc::new(std::cell::RefCell::new(vec![(entry.path.clone(), entry.is_directory)])),
             path: entry.path.clone(), is_directory: entry.is_directory,
@@ -4130,22 +3969,12 @@ impl MainWindow {
                 .find(|&&i| self.entries[i].path == *path)?,
         )?;
         let theme = self.active_theme;
-        let width = px(192.);
+        let width = px(264.);
         let viewport = window.viewport_size();
         let item = |id, label, symbol| {
-            div()
-                .id(id)
-                .role(Role::Button)
-                .h(px(30.))
-                .px_2()
-                .rounded(px(6.))
-                .flex()
-                .items_center()
-                .gap_2()
-                .cursor_pointer()
-                .hover(|style| style.bg(theme.sidebar_hover))
-                .child(icon(symbol, 14.).text_color(theme.text_muted))
-                .child(label)
+            let command=match label {"Copy"=>Some("Copy"),"Cut"=>Some("Cut"),"Paste"=>Some("Paste"),"Rename"=>Some("Rename"),"Properties"=>Some("Properties"),"Move to Trash"=>Some("Trash"),"Open in New Tab"=>Some("New tab"),_=>None};
+            let key=command.and_then(|name| comfort::SHORTCUTS.iter().find(|(key,_)|*key==name).map(|(_,default)|self.comfort.shortcuts.get(name).map(String::as_str).unwrap_or(default).to_owned()));
+            theme::menu_item(id,label,symbol,key,true,&theme)
         };
         let open_path = path.clone();
         let info_path = path.clone();
@@ -4162,7 +3991,7 @@ impl MainWindow {
         let can_extract = self.selection.len() == 1 && (entry.content_type.contains("archive") || entry.content_type.contains("zip") || [".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".7z"].iter().any(|suffix| entry.path.to_string_lossy().to_ascii_lowercase().ends_with(suffix)));
         let can_rename = self.selection.len() == 1 && !in_trash && path.file_name().is_some_and(|name| name.to_str().is_some());
         let rows = 14 + usize::from(can_extract) + usize::from(can_open_with) + usize::from(can_rename) - usize::from(in_trash);
-        let height = px(rows as f32 * 30. + 10.);
+        let height = px(rows as f32 * 32. + 10.);
 
         Some(
             div()
@@ -4188,8 +4017,8 @@ impl MainWindow {
                         .w(width)
                         .max_h((viewport.height - px(16.)).max(px(30.)))
                         .overflow_y_scroll()
-                        .p_1()
-                        .rounded(px(10.))
+                        .p(px(6.))
+                        .rounded(px(12.))
                         .border_1()
                         .border_color(theme.surface_border)
                         .bg(Hsla {
@@ -4323,6 +4152,7 @@ impl MainWindow {
             .map(|i| {
                 let entry = &self.entries[self.filtered_indices[i]];
                 let is_selected = self.selection.contains(&entry.path);
+                let keyboard_anchor = self.selected_index == Some(i);
                 let thumb_path = self.thumbnails.get_thumbnail_path(&entry.path, entry.content_type, entry.size);
 
                 Self::draggable_row(div().id(ElementId::from(format!("list-row-{}", i))), entry, thumb_path.clone(), theme, cx)
@@ -4336,13 +4166,13 @@ impl MainWindow {
                     .flex()
                     .items_center()
                     .cursor(CursorStyle::ClosedHand)
+                    .border_1().border_color(gpui::transparent_black())
+                    .when(keyboard_anchor, |d| d.border_color(theme.accent))
                     .when(is_selected, |d| {
                         d.bg(theme.selection)
-                            .border_1()
-                            .border_color(theme.accent)
                     })
                     .hover(move |style| {
-                        let style = style.cursor(CursorStyle::OpenHand);
+                        let style = style.cursor(CursorStyle::Arrow);
                         if is_selected { style } else { style.bg(theme.card_hover) }
                     })
                     .on_aux_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
@@ -4458,6 +4288,7 @@ impl MainWindow {
                     .children((start..end).map(|i| {
                         let entry = &self.entries[self.filtered_indices[i]];
                         let is_selected = self.selection.contains(&entry.path);
+                        let keyboard_anchor = self.selected_index == Some(i);
                         let thumb_path = self.thumbnails.get_thumbnail_path(&entry.path, entry.content_type, entry.size);
 
                         Self::draggable_row(div().id(ElementId::from(format!("grid-card-{}", i))), entry, thumb_path.clone(), theme, cx)
@@ -4465,13 +4296,13 @@ impl MainWindow {
                             .h(px(card_height))
                             .p_1p5()
                             .rounded(px(RADIUS_ROW))
+                            .border_1().border_color(gpui::transparent_black())
+                            .when(keyboard_anchor, |d| d.border_color(theme.accent))
                             .when(is_selected, |d| {
                                 d.bg(theme.selection)
-                                    .border_1()
-                                    .border_color(theme.accent)
                             })
                             .hover(move |style| {
-                        let style = style.cursor(CursorStyle::OpenHand);
+                        let style = style.cursor(CursorStyle::Arrow);
                         if is_selected { style } else { style.bg(theme.card_hover) }
                     })
                             .cursor(CursorStyle::ClosedHand)
@@ -4766,7 +4597,7 @@ impl Render for MainWindow {
             | (u16::from(self.quick_look.is_some())<<9) | (u16::from(self.duplicates.is_some())<<10) | (u16::from(self.inspection.is_some())<<11);
         if overlay_mask!=self.comfort.overlay_mask {
             self.comfort.overlay_mask=overlay_mask;
-            if self.comfort.panel.is_some() || self.inspection.is_some(){self.comfort.panel_focus.as_ref().unwrap().focus(window,cx);}
+            if self.comfort.panel.is_some() || self.inspection.is_some() || self.show_settings_modal {self.comfort.panel_focus.as_ref().unwrap().focus(window,cx);}
             else {self.focus_handle.focus(window,cx);}
         }
         if !matches!(self.comfort.panel,Some(Panel::Disk)) {self.comfort.storage=None;}
@@ -4797,7 +4628,7 @@ impl Render for MainWindow {
 
         // Dynamic responsive column calculation across pane width
         let window_width = f32::from(window.viewport_size().width);
-        let sidebar_slot = theme::PANEL_MARGIN + theme::SIDEBAR_PANEL_WIDTH + theme::PANEL_GAP + theme::PANEL_MARGIN;
+        let sidebar_slot = if window_width >= 700. {theme::PANEL_MARGIN + theme::SIDEBAR_PANEL_WIDTH + theme::PANEL_GAP + theme::PANEL_MARGIN} else {0.};
         let pane_width = ((window_width - sidebar_slot - 16.0) /
             if self.other_pane.is_some() { 2. } else { 1. }).max(200.0);
 
@@ -4929,10 +4760,15 @@ impl Render for MainWindow {
                     }
                 }
             }))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if this.scrollbar_drag.is_some() {if event.pressed_button==Some(MouseButton::Left){this.move_scrollbar(event.position,cx);}else{this.scrollbar_drag=None;}}
+            }))
+            .on_mouse_up(MouseButton::Left,cx.listener(|this,_,_,cx|{if this.scrollbar_drag.take().is_some(){cx.notify();}}))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if this.compact_sidebar && ev.keystroke.key=="escape" {this.compact_sidebar=false;cx.notify();return;}
                 if ev.keystroke.key=="tab" && !ev.keystroke.modifiers.control && this.tool_dialog.is_none() && this.server_input.is_none() && this.comfort.capture.is_none() {
                     if ev.keystroke.modifiers.shift {window.focus_prev(cx);}else{window.focus_next(cx);}
-                    if this.comfort.panel.is_some() || this.inspection.is_some() {
+                    if this.comfort.panel.is_some() || this.inspection.is_some() || this.show_settings_modal {
                         let panel=this.comfort.panel_focus.as_ref().unwrap();
                         let first=window.focused(cx);
                         while !panel.contains_focused(window,cx) {
@@ -5262,7 +5098,7 @@ impl Render for MainWindow {
                     .p_2()
                     .gap_3()
                     .overflow_hidden()
-                    .child(sidebar)
+                    .when(self.window_size.0 >= 700, |body| body.child(sidebar))
                     .child(
                         div()
                             .flex_1()
@@ -5272,7 +5108,7 @@ impl Render for MainWindow {
                             .flex_col()
                             .overflow_hidden()
                             .child(toolbar)
-                            .child(self.render_tabs(&theme, cx))
+                            .when(self.tabs.len() > 1, |panel| panel.child(self.render_tabs(&theme, cx)))
                             .when(self.in_trash(), |panel| panel.child(
                                 div().h(px(38.)).flex_shrink_0().px_3().flex().items_center().gap_2()
                                     .child(theme_button("restore-trash", ButtonLook::Secondary, &theme).child("Restore Selected")
@@ -5295,6 +5131,12 @@ impl Render for MainWindow {
                     }
                 }).absolute().inset_0()
             })
+            .when(self.window_size.0 < 700 && self.compact_sidebar, |root| root.child(
+                div().id("locations-backdrop").absolute().inset_0().occlude().bg(gpui::rgba(0x00000044))
+                    .on_click(cx.listener(|this,_,_,cx|{this.compact_sidebar=false;cx.notify();}))
+                    .child(div().id("locations-drawer").absolute().top(px(100.)).left(px(8.)).bottom(px(8.))
+                        .on_click(|_,_,cx|cx.stop_propagation()).child(self.render_sidebar(&theme,cx).bg(Hsla {a:1., ..theme.sidebar})))
+            ))
             .children(self.render_tool_menu(&theme, cx))
             .children(self.render_tool_dialog(&theme, cx))
             .children(self.render_duplicates(&theme, cx))

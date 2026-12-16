@@ -190,7 +190,9 @@ impl MainWindow {
             .w_full()
             .min_w_0()
             .overflow_x_scroll()
-            .h(px(36.))
+            .h(px(38.))
+            .border_b_1()
+            .border_color(theme.surface_border)
             .flex_shrink_0()
             .flex()
             .items_center()
@@ -210,8 +212,8 @@ impl MainWindow {
                     .into_owned();
                 let row = div()
                     .id(("tab", index))
-                    .min_w(px(76.))
-                    .max_w(px(180.))
+                    .min_w(px(120.))
+                    .max_w(px(220.))
                     .h(px(28.))
                     .px_2()
                     .flex()
@@ -229,9 +231,10 @@ impl MainWindow {
                     .child(icon("folder-01", 13.).text_color(theme.text_muted))
                     .child(
                         div()
+                            .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(12.))
+                            .text_size(px(13.))
                             .text_color(theme.text_primary)
                             .child(label),
                     )
@@ -263,24 +266,9 @@ impl MainWindow {
                     },
                 ))
             }))
-            .child(icon_button("new-tab", "add-01", false, true).on_click(
+            .child(icon_button("new-tab", "add-01", false, true).aria_label("New tab").on_click(
                 cx.listener(|this, _, _, cx| this.new_tab(this.current_path.clone(), cx)),
             ))
-            .child(
-                theme_button("browser-tools", ButtonLook::Ghost, theme)
-                    .child("Tools")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.show_browser_tools = !this.show_browser_tools;
-                        cx.notify();
-                    })),
-            )
-            .when(!self.undo_stack.is_empty(), |row| {
-                row.child(
-                    theme_button("undo-file-operation", ButtonLook::Ghost, theme)
-                        .child("Undo")
-                        .on_click(cx.listener(|this, _, window, cx| this.undo_last(window, cx))),
-                )
-            })
     }
 
     pub(super) fn start_transfer(

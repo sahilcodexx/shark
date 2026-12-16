@@ -791,6 +791,10 @@ impl MainWindow {
         if !self.show_browser_tools {
             return None;
         }
+        let width = 268.;
+        let left = self.tools_bounds.map(|bounds| f32::from(bounds.right()) - width)
+            .unwrap_or(250.).clamp(12., (self.window_size.0 as f32 - width - 12.).max(12.));
+        let top = self.tools_bounds.map(|bounds| f32::from(bounds.bottom()) + 6.).unwrap_or(60.);
         Some(
             div()
                 .id("browser-tool-backdrop")
@@ -805,13 +809,13 @@ impl MainWindow {
                     div()
                         .id("browser-tool-menu")
                         .absolute()
-                        .top(px(88.))
-                        .left(px(250.))
-                        .w(px(270.))
-                        .max_h(px((self.window_size.1 as f32 - 110.).max(100.)))
+                        .top(px(top))
+                        .left(px(left))
+                        .w(px(width))
+                        .max_h(px((self.window_size.1 as f32 - top - 16.).max(80.)))
                         .overflow_y_scroll()
-                        .p_2()
-                        .rounded(px(10.))
+                        .p(px(6.))
+                        .rounded(px(12.))
                         .border_1()
                         .border_color(theme.surface_border)
                         .bg(Hsla {
@@ -826,57 +830,55 @@ impl MainWindow {
     }
 
     pub(super) fn render_tools(&self, theme: &theme::ThemeColors, cx: &mut Context<Self>) -> Div {
+        let item = |id: &'static str, label: &'static str, glyph: &'static str| {
+            let command=match id {"tool-new-tab"=>Some("New tab"),"toggle-split"=>Some("Split view"),"advanced-search"=>Some("Search filters"),"tool-undo"=>Some("Undo"),_=>None};
+            let key=command.and_then(|name| comfort::SHORTCUTS.iter().find(|(key,_)|*key==name).map(|(_,default)|self.comfort.shortcuts.get(name).map(String::as_str).unwrap_or(default).to_owned()));
+            let enabled = id != "bulk-rename" || !self.selection.is_empty();
+            theme::menu_item(id,label,glyph,key,enabled,theme)
+                .when(!enabled, |row| row.child(div().text_size(px(11.)).text_color(theme.text_muted).child("Select files")))
+        };
         div()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap(px(1.))
             .text_size(px(13.))
-            .children([(0,"Browse Archive…",InspectKind::Archive),(1,"Compare Folders…",InspectKind::Compare),(2,"SHA-256 Checksum…",InspectKind::Checksum)].into_iter().map(|(index,label,kind)|
-                theme_button(("inspect-tool",index as usize),ButtonLook::Ghost,theme).justify_start().child(label).on_click(cx.listener(move|this,_,_,cx|this.open_inspection(kind,None,cx)))))
+            .child(item("tool-new-tab", "New Tab", "add-01").on_click(cx.listener(|this, _, _, cx| {
+                this.show_browser_tools = false;
+                this.new_tab(this.current_path.clone(), cx);
+            })))
+            .child(div().h(px(1.)).mx_2().my_1().bg(theme.surface_border))
+            .children([(0,"Browse Archive…","archive",InspectKind::Archive),(1,"Compare Folders…","table",InspectKind::Compare),(2,"SHA-256 Checksum…","check-hi",InspectKind::Checksum)].into_iter().map(|(index,label,glyph,kind)|
+                theme::menu_item(("inspect-tool",index as usize),label,glyph,None,true,theme).on_click(cx.listener(move|this,_,_,cx|this.open_inspection(kind,None,cx)))))
             .child(
-                theme_button("disk-usage", ButtonLook::Ghost, theme)
-                    .justify_start()
-                    .child("Storage…")
+                item("disk-usage", "Storage…", "hard-drive")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.start_storage(this.current_path.clone(), cx);
                     })),
             )
+            .child(div().h(px(1.)).mx_2().my_1().bg(theme.surface_border))
             .child(
-                theme_button("toggle-split", ButtonLook::Ghost, theme)
-                    .justify_start()
-                    .child(if self.other_pane.is_some() {
-                        "Close Split View"
-                    } else {
-                        "Split View"
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_split(cx))),
+                item("toggle-split", if self.other_pane.is_some() { "Close Split View" } else { "Split View" }, "sidebar-left")
+                    .on_click(cx.listener(|this, _, _, cx| {this.show_browser_tools=false;this.toggle_split(cx);})),
             )
             .child(
-                theme_button("bulk-rename", ButtonLook::Ghost, theme)
-                    .justify_start()
-                    .child("Bulk Rename…")
-                    .on_click(cx.listener(|this, _, _, cx| this.open_tool(ToolKind::Rename, cx))),
+                item("bulk-rename", "Bulk Rename…", "pencil")
+                    .on_click(cx.listener(|this, _, _, cx| {if !this.selection.is_empty(){this.open_tool(ToolKind::Rename, cx);}})),
             )
             .child(
-                theme_button("advanced-search", ButtonLook::Ghost, theme)
-                    .justify_start()
-                    .child("Search Filters…")
+                item("advanced-search", "Search Filters…", "filter")
                     .on_click(cx.listener(|this, _, _, cx| this.open_tool(ToolKind::Search, cx))),
             )
             .child(
-                theme_button("folder-sizes", ButtonLook::Ghost, theme)
-                    .justify_start()
-                    .child("Calculate Folder Sizes")
+                item("folder-sizes", "Calculate Folder Sizes", "folder-01")
                     .on_click(cx.listener(|this, _, _, cx| this.calculate_sizes(cx))),
             )
             .child(
-                theme_button("duplicates", ButtonLook::Ghost, theme)
-                    .justify_start()
-                    .child("Find Duplicates…")
+                item("duplicates", "Find Duplicates…", "copy")
                     .on_click(
                         cx.listener(|this, _, _, cx| this.open_tool(ToolKind::Duplicates, cx)),
                     ),
             )
+            .when(!self.undo_stack.is_empty(), |menu| menu.child(item("tool-undo", "Undo File Operation", "rotate-ccw").on_click(cx.listener(|this, _, window, cx| {this.show_browser_tools=false;this.undo_last(window,cx);}))))
             .children(
                 self.saved_searches
                     .iter()
