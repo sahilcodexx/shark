@@ -15,6 +15,7 @@ Shark is a Rust/GPUI application. The current repository uses the modules below;
 | [`ui/comfort.rs`](../src/ui/comfort.rs) | App chooser, shortcut editor, accessibility settings and transfer queue state |
 | [`ui/inspect.rs`](../src/ui/inspect.rs) | Archive browser, folder comparison and checksum panels with virtual result rows |
 | [`filesystem/inspect.rs`](../src/filesystem/inspect.rs) | Bounded directory comparison and streamed SHA-256 validation |
+| [`ui/scrollbar.rs`](../src/ui/scrollbar.rs) | Shared scroll-handle rails, thumb geometry and mouse dragging |
 | [`ui/storage.rs`](../src/ui/storage.rs) | Storage panel, cached texture tiles and spring-driven segment widths |
 | [`ui/prompt.rs`](../src/ui/prompt.rs) | Shared themed desktop prompts |
 | [`ui/updater.rs`](../src/ui/updater.rs) | Supported AppImage update checking, verification and replacement |

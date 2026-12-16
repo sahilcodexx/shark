@@ -6,6 +6,8 @@ This guide describes the current UI. Default shortcuts can be changed through Se
 
 Use the location pill or `Ctrl+L` to edit a folder path. Back/forward and parent actions use the current tab's live navigation history. `Enter` opens a selected directory or launches a selected file with its desktop application.
 
+The tab strip appears when more than one tab is open. Tools → New Tab also opens a tab with the mouse.
+
 `Ctrl+T` opens a tab, `Ctrl+W` closes it, and `Ctrl+Tab` / `Ctrl+Shift+Tab` cycle tabs. While dragging, hold over another tab for half a second to switch without dropping. Drop onto the target view or folder to transfer the payload.
 
 Tools → Split View, or `Ctrl+D`, opens a second pane. Click a pane to activate it; its highlighted border identifies the pane receiving browser commands. Drag selected files between panes or onto folder destinations. Desktop drag interoperability still depends on the backend and source application.
@@ -96,13 +98,17 @@ The map uses the pinned `dither-core` engine through Shark's existing renderer. 
 
 ## Settings and persistence
 
-Settings → Accessibility & Shortcuts provides reduced motion, high contrast, file-name text sizing from 11–24 px, and a searchable shortcut editor. Choose a command, press its new binding, or Restore Defaults. Conflicting bindings and reserved alternate keys are rejected. Browser command remapping does not replace normal text-editing behavior.
+Settings has Appearance, Browsing, Accessibility, Updates and Shortcuts sections. Appearance contains the window material, grid icon size and text-size presets. Accessibility contains Reduce motion and High contrast. Its header stays in place while the content-sized panel resizes with a native spring; Reduce motion uses the final geometry.
+
+Shortcuts groups commands into Navigation, Files, and View & tabs. Filter by command name, click a key binding and press a combination to save it. Escape or Cancel cancels recording. Reset appears beside modified bindings; Reset All restores all defaults. Conflicting bindings and reserved alternate keys are rejected. Browser command remapping does not replace normal text-editing behavior.
+
+The toolbar uses compact controls as the window narrows and two rows below 900 px. Below 700 px, the Locations button opens the sidebar as a drawer; selecting a location closes it. Files and shortcuts have draggable vertical scrollbars in addition to wheel scrolling. Selected files use a fill, the active file has an outline, and valid folder drop targets gain an outline during dragging.
 
 Shared buttons support visible keyboard focus and Enter/Space activation. New utility panels keep focus inside while open. Screen-reader behavior and legacy-overlay coverage still need broader verification.
 
 View mode, sorting direction, folders-first and icon zoom are saved per directory. Normal startup restores valid tabs, active tab, scroll positions, split folder and active pane. An explicit folder argument starts there instead. Navigation history, selection, pending transfers and undo records are not restored after process exit.
 
-Settings → Check for Updates supports the Linux x86-64 AppImage. It verifies the published update before replacing the writable image; reopen Shark to use it. It does not install a system package or register desktop launchers. See the [README](../README.md) for packaging and runtime tools.
+Settings → Updates → Check for Updates supports the Linux x86-64 AppImage. It verifies the published update before replacing the writable image; reopen Shark to use it. It does not install a system package or register desktop launchers. See the [README](../README.md) for packaging and runtime tools.
 
 ## Folder comparison and checksums
 

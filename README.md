@@ -8,7 +8,7 @@ The current package version is **0.1.2**. Startup time, memory use, and cross-di
 
 ## Features
 
-- Virtualized grid and list views, editable location pill, history, tabs, and split browsing.
+- Virtualized grid and list views, a responsive toolbar/location pill, draggable scrollbars, history, tabs, and split browsing.
 - Multiple selection, keyboard navigation, drag previews, folder hover opening, and delayed tab switching while dragging.
 - Copy, cut, paste, rename, bulk rename preview, folder creation, Trash, permanent deletion, and session-local undo for supported actions.
 - Queued transfers with measured progress, cancellation, conflict choices, and failed-source retry.
@@ -71,7 +71,7 @@ Run **Actions → Build AppImage → Run workflow**. The workflow uploads the `S
 
 ### Updates and desktop integration
 
-In a Linux x86-64 AppImage, use **Settings → Check for Updates**. The updater compares the latest stable release with the package version, checks the AppImage header, published size and SHA-256 digest, and replaces the writable AppImage file. Reopen Shark to use the installed version. This does not install a system package or automatically register a launcher. Source/debug runs are outside the automatic updater's supported mode.
+In a Linux x86-64 AppImage, use **Settings → Updates → Check for Updates**. The updater compares the latest stable release with the package version, checks the AppImage header, published size and SHA-256 digest, and replaces the writable AppImage file. Reopen Shark to use the installed version. This does not install a system package or automatically register a launcher. Source/debug runs are outside the automatic updater's supported mode.
 
 The bundle includes `packaging/shark.desktop` and the Shark icons. Use your desktop's AppImage integration tool to register a launcher. For a native user install, put the binary on your PATH, the desktop file in `${XDG_DATA_HOME:-$HOME/.local/share}/applications`, and icons in the corresponding `icons/hicolor` application directories, using the filename `shark.svg` or `shark.png`.
 
@@ -97,7 +97,7 @@ The bundle includes `packaging/shark.desktop` and the Shark icons. Use your desk
 | `Ctrl+R` / `F5` | Refresh |
 | Arrow keys / `Enter` | Select / open |
 
-Settings → Accessibility & Shortcuts can remap supported browser commands. Text editing and reserved alternate keys retain their own behavior.
+Settings → Shortcuts lists supported browser commands in searchable groups. Click a key binding and press its new combination to save it. Escape or Cancel stops recording; Reset restores an edited command and Reset All restores all defaults. Conflicts and reserved alternate keys are rejected. Text editing retains its own behavior.
 
 ## Configuration and checks
 

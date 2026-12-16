@@ -4,8 +4,8 @@ This describes the current Rust/GPUI code, not complete parity with another file
 
 | Area | Current implementation | Limits or remaining verification |
 | --- | --- | --- |
-| Browsing | Virtualized grid/list, editable location, history, tabs, split view, session/scroll restore | Large-directory memory and navigation benchmarks |
-| Preferences | Global settings, per-folder view/sort/zoom, saved searches and editable browser shortcuts | Broader shortcut/focus coverage and malformed-config recovery UX |
+| Browsing | Virtualized grid/list, responsive toolbar, draggable scrollbars, editable location, history, tabs, split view, session/scroll restore | Large-directory memory and navigation benchmarks |
+| Preferences | Sectioned Settings, spring resizing, per-folder view/sort/zoom, saved searches and grouped shortcut editing | Broader shortcut/focus coverage and malformed-config recovery UX |
 | Sidebar | Fixed existing XDG folders, persistent custom pins, tags, local locations and device discovery | Tags are path-keyed; remote/mount desktop coverage remains limited |
 | Volumes | Mounted system volume is visible and opens directly; new mounts open their location; bounded mount/eject requests | Real authorization, disconnection and compositor combinations need testing |
 | File actions | Copy/cut/paste, rename, bulk rename preview, new folder, Trash, permanent deletion and supported session-local undo | No redo or persistent undo; empty-file creation is a backend helper |
@@ -34,5 +34,7 @@ The bookmark persistence test launches an isolated child with a temporary config
 ## Desktop checks and gaps
 
 Previous X11 checks exercised bulk rename/undo, split-pane batch transfers, pin persistence/reordering, session restoration, filtered searches, app launch/default selection in an isolated configuration, shortcut remapping, permission application, Trash restore, mounted-root navigation, storage cancellation/category review, and light/dark rendering.
+
+Recent isolated X11 checks also covered 320/800/1100 px layouts, the compact Locations drawer, mouse scrollbar dragging, shortcut filtering/rebinding/cancellation, and a stationary Settings header while content expands and shrinks. Physical trackpad momentum and gestures remain unverified.
 
 Headless/software-rendered checks do not establish smoothness on real GPUs or monitor refresh rates. Wayland behavior, real mount authentication, screen readers, unusual filesystems, cold packaged startup and sustained large-tree workloads remain separate verification tasks. No complete cross-distribution support matrix has been established.

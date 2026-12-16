@@ -4,7 +4,7 @@ Shark renders native GPUI elements. This is a map of existing controls and owner
 
 ## Shared primitives
 
-[`theme.rs`](../src/theme.rs) defines `ThemeColors`, spacing/radius/size tokens, icon helpers, button looks, segmented controls and floating-panel shadows. Shared buttons provide keyboard focus styling and appropriate enabled/disabled presentation. Embedded SVG assets come from [`assets.rs`](../src/assets.rs).
+[`theme.rs`](../src/theme.rs) defines `ThemeColors`, spacing/radius/size tokens, icon helpers, button looks, shared command-menu rows, segmented controls and floating-panel shadows. Shared buttons provide keyboard focus styling and appropriate enabled/disabled presentation. Embedded SVG assets come from [`assets.rs`](../src/assets.rs).
 
 Use the shared primary, secondary, ghost and destructive looks consistently. Preserve accessible names for icon-only actions. A disabled look alone is not permission to leave a destructive handler active; its caller must still enforce the prerequisite.
 
@@ -12,20 +12,26 @@ Use the shared primary, secondary, ghost and destructive looks consistently. Pre
 
 | Surface | Owner | State or behavior to preserve |
 | --- | --- | --- |
-| Header/location pill | `ui/window.rs` | History actions, direct path editing, view controls, search and menus |
+| Header/location pill | `ui/window.rs` | History actions, direct path editing, compact/wrapped controls, search and menus |
 | Sidebar | `ui/window.rs`, `ui/advanced.rs`, `ui/features.rs` | Fixed XDG folders, custom pins, local locations, tags, devices and network entries |
 | Grid/list | `ui/window.rs` | Uniform-list virtualization, sorted/filtered indices, selection, thumbnails and drop targets |
-| Tabs | `ui/features.rs` | Independent live history/selection/scroll; delayed activation during drag hover |
+| Tabs | `ui/features.rs` | Shown for multiple tabs; independent history/selection/scroll and delayed drag-hover activation |
 | Split view | `ui/advanced.rs` | Active/inactive pane state, stable ordering and cross-pane transfers |
 | Search palette | `ui/window.rs` | File/folder search, keyboard selection, moving highlight and width/preview transitions |
-| File context menu | `ui/window.rs` | Existing open, transfer, archive, rename, Trash and properties actions |
+| File context menu | `ui/window.rs` | Shared menu rows, current shortcut labels, and existing file actions |
 
 Do not recreate a control solely to change its styling. Preserve scroll handles, stable element IDs and drag payloads when updating the layout.
+
+## Scrolling and responsive layout
+
+[`ui/scrollbar.rs`](../src/ui/scrollbar.rs) supplies a shared vertical rail for native and virtual scroll handles. Thumb size and position use actual viewport/scroll extents; click-to-seek and dragging update the same handles used by wheel input. The thumb has a 24 px hit area and a 24 px minimum length, capped by its viewport. Tracks do not draw a thumb when content fits. Main grid/list and Settings/Shortcuts retain their original scroll state.
+
+The toolbar uses normal flex layout rather than an absolutely centered location pill. At compact widths it wraps and uses named icon controls. The sidebar becomes a mouse-accessible Locations drawer below 700 px.
 
 ## Dialogs and utility panels
 
 - [`ui/prompt.rs`](../src/ui/prompt.rs): the shared themed prompt builder for supported GPUI prompts, including high-contrast colors.
-- `ui/window.rs`: Settings, Properties, path/name editing and existing menu overlays.
+- `ui/window.rs`: Settings sections, Properties, path/name editing and menu overlays. Settings measures content independently of its spring-driven shell, caches heights for repeat switches, and fixes the header position. Wrapped tab rows are included in measurement. Tracked scroll containers supply child bounds through their scroll handle; measured size changes schedule a notification on the next frame.
 - `ui/advanced.rs`: bulk-rename preview, search-expression form, duplicate review and permission controls.
 - `ui/comfort.rs`: compatible-app selection, shortcut capture/filtering and accessibility settings.
 - [`ui/storage.rs`](../src/ui/storage.rs): volume capacity, the dithered storage map, category legend, file review and scan controls.

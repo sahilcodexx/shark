@@ -46,3 +46,5 @@ Mount authorization, portal availability, graphics drivers, GVFS backends, and o
 Optional indexing or content search, redo, persistent operation recovery, additional preview formats, and broader accessibility coverage remain potential work. Creating empty files has a backend helper but is not a documented UI workflow. None of these should be presented as already shipped merely because an earlier blueprint proposed them.
 
 Cloud synchronization, embedded document editing, built-in media playback, heavyweight plugins, and automatic cloud uploads are outside the established scope unless separately requested.
+
+Settings groups appearance, browsing, accessibility, updates and shortcuts into a compact panel. Toolbar controls adapt to narrow windows, with a Locations drawer for sidebar access. Shared command rows and native scroll-handle rails keep menu and scrolling behavior consistent. See [UI components](UI_COMPONENTS.md).
