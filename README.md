@@ -4,7 +4,7 @@
 
 Shark is a Linux file manager written in Rust with GPUI. It provides a compact desktop interface, incremental directory loading, and background file operations on Wayland and X11.
 
-The current package version is **0.1.2**. Startup time, memory use, and cross-distribution compatibility still need reproducible benchmarks; they are not guaranteed by the design.
+The current package version is **0.1.3**. Startup time, memory use, and cross-distribution compatibility still need reproducible benchmarks; they are not guaranteed by the design.
 
 ## Features
 
