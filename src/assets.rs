@@ -73,6 +73,7 @@ icons!(
     "table",
     "tag",
     "terminal",
+    "tool-box",
     "trash",
     "user",
     "video",
