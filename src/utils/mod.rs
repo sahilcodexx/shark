@@ -109,9 +109,79 @@ pub fn get_content_type_description(mime: &str, is_dir: bool) -> String {
     }
 }
 
-/// Get the file extension from a path.
-pub fn get_extension(path: &Path) -> Option<String> {
-    path.extension().and_then(|e| e.to_str()).map(|e| e.to_string())
+/// Natural alphanumeric comparison so "file2" sorts before "file10".
+pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let mut ai = a.chars().peekable();
+    let mut bi = b.chars().peekable();
+    loop {
+        match (ai.peek().copied(), bi.peek().copied()) {
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (Some(ac), Some(bc)) if ac.is_ascii_digit() && bc.is_ascii_digit() => {
+                let mut a_digits = String::new();
+                while let Some(c) = ai.next_if(|c| c.is_ascii_digit()) {
+                    a_digits.push(c);
+                }
+                let mut b_digits = String::new();
+                while let Some(c) = bi.next_if(|c| c.is_ascii_digit()) {
+                    b_digits.push(c);
+                }
+                let a_trim = a_digits.trim_start_matches('0');
+                let b_trim = b_digits.trim_start_matches('0');
+                let ord = a_trim
+                    .len()
+                    .cmp(&b_trim.len())
+                    .then_with(|| a_trim.cmp(b_trim))
+                    .then_with(|| a_digits.len().cmp(&b_digits.len()));
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
+            }
+            (Some(ac), Some(bc)) => {
+                let ord = ac
+                    .to_ascii_lowercase()
+                    .cmp(&bc.to_ascii_lowercase());
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
+                ai.next();
+                bi.next();
+            }
+        }
+    }
+}
+
+/// Resolve POSIX uid/gid to user and group names with numeric fallback.
+pub fn resolve_owner_group(uid: u32, gid: u32) -> (String, String) {
+    use std::ffi::CStr;
+    let user = unsafe {
+        let mut pwd = std::mem::zeroed::<libc::passwd>();
+        let mut buf = vec![0i8; 4096];
+        let mut result = std::ptr::null_mut();
+        if libc::getpwuid_r(uid, &mut pwd, buf.as_mut_ptr(), buf.len(), &mut result) == 0
+            && !result.is_null()
+            && !pwd.pw_name.is_null()
+        {
+            CStr::from_ptr(pwd.pw_name).to_string_lossy().into_owned()
+        } else {
+            uid.to_string()
+        }
+    };
+    let group = unsafe {
+        let mut grp = std::mem::zeroed::<libc::group>();
+        let mut buf = vec![0i8; 4096];
+        let mut result = std::ptr::null_mut();
+        if libc::getgrgid_r(gid, &mut grp, buf.as_mut_ptr(), buf.len(), &mut result) == 0
+            && !result.is_null()
+            && !grp.gr_name.is_null()
+        {
+            CStr::from_ptr(grp.gr_name).to_string_lossy().into_owned()
+        } else {
+            gid.to_string()
+        }
+    };
+    (user, group)
 }
 
 /// Format free disk space for a given path using POSIX statvfs.
@@ -181,11 +251,24 @@ pub fn percent_encode_path(s: &str) -> String {
     out
 }
 
-/// Find a cached Freedesktop thumbnail on disk in ~/.cache/thumbnails/.
+fn thumbnails_cache_root() -> Option<PathBuf> {
+    dirs::cache_dir().map(|c| c.join("thumbnails"))
+}
+
+fn is_thumbnail_fresh(source: &Path, thumb: &Path) -> bool {
+    let Ok(src_mtime) = std::fs::metadata(source).and_then(|m| m.modified()) else {
+        return false;
+    };
+    let Ok(thumb_mtime) = std::fs::metadata(thumb).and_then(|m| m.modified()) else {
+        return false;
+    };
+    thumb_mtime >= src_mtime
+}
+
+/// Find a cached Freedesktop thumbnail on disk in $XDG_CACHE_HOME/thumbnails/.
 /// Supports both RFC 2396 percent-encoded URIs (Dolphin/GNOME) and raw URIs.
 pub fn find_cached_thumbnail_path(path: &Path) -> Option<PathBuf> {
-    let home = dirs::home_dir()?;
-    let thumbs_root = home.join(".cache/thumbnails");
+    let thumbs_root = thumbnails_cache_root()?;
 
     let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let p1 = canonical.to_string_lossy();
@@ -203,7 +286,7 @@ pub fn find_cached_thumbnail_path(path: &Path) -> Option<PathBuf> {
         let dir = thumbs_root.join(folder);
         for h in &hashes {
             let p = dir.join(format!("{}.png", h));
-            if p.exists() {
+            if p.exists() && is_thumbnail_fresh(path, &p) {
                 return Some(p);
             }
         }
@@ -211,7 +294,7 @@ pub fn find_cached_thumbnail_path(path: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Generate a thumbnail into ~/.cache/thumbnails/normal/ in a background worker.
+/// Generate a thumbnail into $XDG_CACHE_HOME/thumbnails/normal/ in a background worker.
 pub fn generate_thumbnail_file(path: &Path, content_type: &str, _size: u64) -> Option<PathBuf> {
     if content_type == "application/vnd.appimage" {
         return crate::appimage_icon::thumbnail(path);
@@ -220,58 +303,100 @@ pub fn generate_thumbnail_file(path: &Path, content_type: &str, _size: u64) -> O
     let path_str = canonical.to_string_lossy();
     let enc_uri = format!("file://{}", percent_encode_path(&path_str));
     let hash = format!("{:x}", Md5::digest(enc_uri.as_bytes()));
-    let home = dirs::home_dir()?;
-    let normal_cache = home.join(".cache/thumbnails/normal");
+    let normal_cache = thumbnails_cache_root()?.join("normal");
     let _ = std::fs::create_dir_all(&normal_cache);
     let target_thumb = normal_cache.join(format!("{}.png", hash));
 
-    if target_thumb.exists() {
+    if target_thumb.exists() && is_thumbnail_fresh(path, &target_thumb) {
         return Some(target_thumb);
     }
 
     // 1. Video thumbnail via ffmpegthumbnailer or ffmpeg
     if is_video_entry(content_type, path) {
-        let thumb_ok = std::process::Command::new("ffmpegthumbnailer")
-            .arg("-i")
-            .arg(path)
-            .arg("-o")
-            .arg(&target_thumb)
-            .arg("-s")
-            .arg("256")
-            .arg("-c")
-            .arg("png")
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let timeout = std::time::Duration::from_secs(15);
 
-        if !thumb_ok || !target_thumb.exists() {
-            let _ = std::process::Command::new("ffmpeg")
-                .arg("-ss")
-                .arg("00:00:01")
-                .arg("-i")
-                .arg(path)
-                .arg("-vframes")
-                .arg("1")
-                .arg("-vf")
-                .arg("scale=256:-1")
-                .arg("-y")
-                .arg(&target_thumb)
-                .status();
+        let mut thumb_cmd = std::process::Command::new("ffmpegthumbnailer");
+        let saved = tempfile::Builder::new()
+            .suffix(".png")
+            .tempfile_in(&normal_cache)
+            .ok()
+            .and_then(|tmp| {
+                thumb_cmd
+                    .arg("-i")
+                    .arg(path)
+                    .arg("-o")
+                    .arg(tmp.path())
+                    .arg("-s")
+                    .arg("256")
+                    .arg("-c")
+                    .arg("png");
+                if crate::filesystem::desktop::command_with_timeout(thumb_cmd, &cancel, timeout)
+                    .is_ok()
+                    && tmp.path().metadata().map(|m| m.len() > 0).unwrap_or(false)
+                {
+                    tmp.persist(&target_thumb).ok().map(|_| target_thumb.clone())
+                } else {
+                    None
+                }
+            });
+        if saved.is_some() {
+            return saved;
         }
 
-        if target_thumb.exists() {
-            return Some(target_thumb);
+        let mut ff_cmd = std::process::Command::new("ffmpeg");
+        let saved = tempfile::Builder::new()
+            .suffix(".png")
+            .tempfile_in(&normal_cache)
+            .ok()
+            .and_then(|tmp| {
+                ff_cmd
+                    .arg("-ss")
+                    .arg("00:00:01")
+                    .arg("-i")
+                    .arg(path)
+                    .arg("-vframes")
+                    .arg("1")
+                    .arg("-vf")
+                    .arg("scale=256:-1")
+                    .arg("-y")
+                    .arg(tmp.path());
+                if crate::filesystem::desktop::command_with_timeout(ff_cmd, &cancel, timeout)
+                    .is_ok()
+                    && tmp.path().metadata().map(|m| m.len() > 0).unwrap_or(false)
+                {
+                    tmp.persist(&target_thumb).ok().map(|_| target_thumb.clone())
+                } else {
+                    None
+                }
+            });
+        if saved.is_some() {
+            return saved;
         }
     }
 
     // 2. Image thumbnail via image crate downsampled to 256x256
     if is_image_entry(content_type, path) {
         if let Ok(reader) = image::ImageReader::open(path) {
-            if let Ok(reader) = reader.with_guessed_format() {
+            if let Ok(mut reader) = reader.with_guessed_format() {
+                let mut limits = image::Limits::default();
+                limits.max_image_width = Some(16384);
+                limits.max_image_height = Some(16384);
+                limits.max_alloc = Some(192 * 1024 * 1024);
+                reader.limits(limits);
                 if let Ok(img) = reader.decode() {
                     let thumb = img.thumbnail(256, 256);
-                    if thumb.save_with_format(&target_thumb, image::ImageFormat::Png).is_ok() {
-                        return Some(target_thumb);
+                    if let Ok(mut tmp) = tempfile::Builder::new()
+                        .suffix(".png")
+                        .tempfile_in(&normal_cache)
+                    {
+                        use std::io::Write;
+                        if thumb.write_to(&mut tmp, image::ImageFormat::Png).is_ok()
+                            && tmp.flush().is_ok()
+                            && tmp.persist(&target_thumb).is_ok()
+                        {
+                            return Some(target_thumb);
+                        }
                     }
                 }
             }
@@ -279,4 +404,75 @@ pub fn generate_thumbnail_file(path: &Path, content_type: &str, _size: u64) -> O
     }
 
     None
+}
+
+/// Truncate a long filename in the middle so its file extension stays visible.
+pub fn middle_truncate(name: &str, max_chars: usize) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    if chars.len() <= max_chars || max_chars < 6 {
+        return name.to_string();
+    }
+    let ext_len = name
+        .rfind('.')
+        .filter(|&dot| dot > 0)
+        .map(|dot| name[dot..].chars().count())
+        .filter(|&len| len <= 10 && len < chars.len() / 2)
+        .unwrap_or(0);
+    let tail = if ext_len > 0 {
+        ext_len + ((max_chars - ext_len - 1) / 3).min(4)
+    } else {
+        (max_chars - 1) / 3
+    };
+    let head = max_chars.saturating_sub(tail + 1);
+    if head == 0 {
+        return name.to_string();
+    }
+    let mut out = String::with_capacity(max_chars + 3);
+    for ch in &chars[..head] {
+        out.push(*ch);
+    }
+    out.push('…');
+    for ch in &chars[chars.len() - tail..] {
+        out.push(*ch);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn middle_truncate_preserves_extensions() {
+        assert_eq!(middle_truncate("short.txt", 20), "short.txt");
+        let truncated = middle_truncate("d43bb67805fdf333b3ae8da0c30da44b.jpg", 18);
+        assert!(truncated.contains('…'));
+        assert!(truncated.ends_with(".jpg"));
+        assert!(truncated.chars().count() <= 18);
+        let no_ext = middle_truncate("Minimal_BlackWhite_Japanese_Torii_Gate", 18);
+        assert!(no_ext.contains('…'));
+        assert!(no_ext.chars().count() <= 18);
+    }
+
+    #[test]
+    fn thumbnail_freshness_detects_newer_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("photo.png");
+        let thumb = dir.path().join("thumb.png");
+        std::fs::write(&source, b"old").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&thumb, b"cached").unwrap();
+        assert!(is_thumbnail_fresh(&source, &thumb));
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&source, b"updated").unwrap();
+        assert!(!is_thumbnail_fresh(&source, &thumb));
+    }
+
+    #[test]
+    fn natural_sort_orders_numeric_runs_properly() {
+        let mut names = vec!["file10.txt", "file2.txt", "file1.txt", "File03.txt"];
+        names.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(names, vec!["file1.txt", "file2.txt", "File03.txt", "file10.txt"]);
+    }
 }

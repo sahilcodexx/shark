@@ -6,6 +6,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
+const MAX_LOOKUP_CACHE_ENTRIES: usize = 2048;
+
 pub struct ThumbnailCache {
     queued: Arc<Mutex<HashSet<PathBuf>>>,
     sender: async_channel::Sender<(PathBuf, String, u64)>,
@@ -43,6 +45,7 @@ impl ThumbnailCache {
         for _ in 0..4 {
             let rx = receiver.clone();
             let lookup = lookup_cache.clone();
+            let queued_ref = queued.clone();
             let ready_tx = ready_sender.clone();
 
             std::thread::Builder::new()
@@ -51,9 +54,15 @@ impl ThumbnailCache {
                     while let Ok((path, content_type, size)) = rx.recv_blocking() {
                         if let Some(target_thumb) = generate_thumbnail_file(&path, &content_type, size) {
                             if let Ok(mut lock) = lookup.write() {
+                                if lock.len() >= MAX_LOOKUP_CACHE_ENTRIES {
+                                    lock.clear();
+                                }
                                 lock.insert(path.clone(), Some(target_thumb));
                             }
-                            let _ = ready_tx.try_send(path);
+                            let _ = ready_tx.try_send(path.clone());
+                        }
+                        if let Ok(mut q) = queued_ref.lock() {
+                            q.remove(&path);
                         }
                     }
                 })
@@ -106,6 +115,9 @@ impl ThumbnailCache {
 
         // 3. Mark as None in lookup cache so we don't repeat filesystem stat calls on future frames
         if let Ok(mut lock) = self.lookup_cache.write() {
+            if lock.len() >= MAX_LOOKUP_CACHE_ENTRIES {
+                lock.clear();
+            }
             lock.insert(path.to_path_buf(), None);
         }
 
@@ -113,9 +125,14 @@ impl ThumbnailCache {
         if content_type == "application/vnd.appimage"
             || (is_previewable_media(content_type, path) && size <= 100 * 1024 * 1024)
         {
-            let mut queued = self.queued.lock().unwrap();
-            if queued.insert(path.to_path_buf()) {
-                let _ = self.sender.try_send((path.to_path_buf(), content_type.to_string(), size));
+            if let Ok(mut queued) = self.queued.lock()
+                && queued.insert(path.to_path_buf())
+                && self
+                    .sender
+                    .try_send((path.to_path_buf(), content_type.to_string(), size))
+                    .is_err()
+            {
+                queued.remove(path);
             }
         }
 

@@ -1,7 +1,7 @@
 //! Appearance tokens and styling utilities for Shark GPUI file manager.
 
 use gpui::{
-    div, px, rgb, svg, BoxShadow, Div, ElementId, FontWeight, Hsla, Role, Stateful, Svg, Window,
+    div, px, rgb, svg, AnimationExt, BoxShadow, Div, ElementId, FontWeight, Hsla, Role, Stateful, Svg, Window,
     prelude::*,
 };
 use serde::{Deserialize, Serialize};
@@ -23,8 +23,8 @@ pub const BUTTON_HEIGHT: f32 = 32.;
 
 pub const RADIUS_PANEL: f32 = 14.;
 pub const RADIUS_SIDEBAR: f32 = 14.;
-pub const SIDEBAR_PANEL_WIDTH: f32 = 220.;
-pub const SIDEBAR_ROW_HEIGHT: f32 = 28.;
+pub const SIDEBAR_PANEL_WIDTH: f32 = 206.;
+pub const SIDEBAR_ROW_HEIGHT: f32 = 26.;
 pub const PANEL_MARGIN: f32 = 8.;
 pub const PANEL_GAP: f32 = 12.;
 
@@ -261,33 +261,9 @@ pub fn popover_shadows(theme: &ThemeColors) -> Vec<BoxShadow> {
     }
 }
 
-pub fn glass_specular_sheen(_theme: &ThemeColors) -> Div {
-    div()
-}
-
 // Fallback tokens for static calls
-pub fn shell_fill() -> Hsla {
-    rgb(0x141418).into()
-}
-
-pub fn pane_fill() -> Hsla {
-    rgb(0x1c1c22).into()
-}
-
 pub fn card_fill() -> Hsla {
     rgb(0x24242c).into()
-}
-
-pub fn sidebar_fill() -> Hsla {
-    rgb(0x18181e).into()
-}
-
-pub fn glass_panel_fill() -> Hsla {
-    rgb(0x22222a).into()
-}
-
-pub fn glass_sidebar_fill() -> Hsla {
-    rgb(0x18181e).into()
 }
 
 pub fn glass_button_fill() -> Hsla {
@@ -334,8 +310,84 @@ pub fn border_color() -> Hsla {
     rgb(0x2e2e3a).into()
 }
 
-pub fn border_subtle() -> Hsla {
-    rgb(0x282832).into()
+pub fn settings_row(
+    title: impl Into<gpui::SharedString>,
+    description: impl Into<gpui::SharedString>,
+    control: gpui::AnyElement,
+    theme: &ThemeColors,
+) -> Div {
+    div()
+        .min_h(px(60.))
+        .px_4()
+        .py_3()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_4()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.text_primary)
+                        .child(title.into()),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme.text_muted)
+                        .child(description.into()),
+                ),
+        )
+        .child(control)
+}
+
+pub fn toggle_switch(
+    id: &'static str,
+    aria_label: &'static str,
+    enabled: bool,
+    theme: &ThemeColors,
+) -> Stateful<Div> {
+    let knob_target = if enabled { 17. } else { 3. };
+    let knob_id = gpui::SharedString::from(format!("{id}-knob"));
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(aria_label)
+        .cursor_pointer()
+        .relative()
+        .w(px(38.))
+        .h(px(24.))
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(if enabled {
+            theme.accent
+        } else {
+            theme.text_faint.opacity(0.38)
+        })
+        .hover(|d| d.opacity(0.88))
+        .child(
+            div()
+                .id(knob_id.clone())
+                .absolute()
+                .top(px(3.))
+                .size(px(18.))
+                .rounded_full()
+                .bg(gpui::white())
+                .shadow(control_shadow(theme))
+                .with_spring(
+                    knob_id,
+                    gpui::SpringAnimation::new(gpui::SpringConfig::new(500.0, 36.0, 0.65))
+                        .to(knob_target),
+                    |knob, x| knob.left(px(x)),
+                ),
+        )
 }
 
 pub fn accent() -> Hsla {
@@ -670,8 +722,8 @@ pub fn macos_joint_button(
 
     if !enabled {
         return base
-            .text_color(theme.text_faint)
-            .child(icon(name, 16.).text_color(theme.text_faint));
+            .text_color(theme.text_muted.opacity(0.45))
+            .child(icon(name, 16.).text_color(theme.text_muted.opacity(0.45)));
     }
 
     base
