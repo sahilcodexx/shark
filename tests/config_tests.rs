@@ -189,3 +189,30 @@ fn folder_views_and_accessibility_load_old_configs() {
     assert!(restored.folder_views.is_empty() && restored.shortcuts.is_empty());
     assert!(!restored.reduced_motion && !restored.high_contrast);
 }
+
+#[test]
+fn enable_thumbnails_round_trips_and_defaults_true_for_older_configs() {
+    let config = Config {
+        enable_thumbnails: false,
+        ..Config::default()
+    };
+    let mut json = serde_json::to_value(config).unwrap();
+    assert!(
+        !serde_json::from_value::<Config>(json.clone())
+            .unwrap()
+            .enable_thumbnails
+    );
+    json.as_object_mut().unwrap().remove("enable_thumbnails");
+    assert!(serde_json::from_value::<Config>(json).unwrap().enable_thumbnails);
+}
+
+#[test]
+fn tag_defs_round_trip_and_default_for_older_configs() {
+    let config = Config::default();
+    assert!(!config.tag_defs.iter().any(|t| t.name == "Orange"));
+    assert!(config.tag_defs.iter().any(|t| t.name == "Urgent"));
+    let mut json = serde_json::to_value(&config).unwrap();
+    json.as_object_mut().unwrap().remove("tag_defs");
+    let old: Config = serde_json::from_value(json).unwrap();
+    assert_eq!(old.tag_defs.len(), config.tag_defs.len());
+}
