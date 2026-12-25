@@ -34,7 +34,7 @@ fn test_scan_directory_async() {
 
     // Populate with 10 files and 2 folders
     for i in 0..10 {
-        let _ = create_file(&temp.path, &format!("file_{}.txt", i)).unwrap();
+        fs::write(temp.path.join(format!("file_{}.txt", i)), b"").unwrap();
     }
     for i in 0..2 {
         let _ = create_folder(&temp.path, &format!("folder_{}", i)).unwrap();
@@ -76,10 +76,10 @@ fn test_recursive_search_async() {
     let sub = create_folder(&temp.path, "subdir").unwrap();
     let deep = create_folder(&sub, "deepdir").unwrap();
 
-    let _ = create_file(&temp.path, "root_apple.txt").unwrap();
-    let _ = create_file(&sub, "sub_apple.md").unwrap();
-    let _ = create_file(&deep, "deep_banana.txt").unwrap();
-    let _ = create_file(&deep, "deep_apple_pie.rs").unwrap();
+    fs::write(temp.path.join("root_apple.txt"), b"").unwrap();
+    fs::write(sub.join("sub_apple.md"), b"").unwrap();
+    fs::write(deep.join("deep_banana.txt"), b"").unwrap();
+    fs::write(deep.join("deep_apple_pie.rs"), b"").unwrap();
 
     let (tx, rx) = channel();
     let cancel = Arc::new(AtomicBool::new(false));

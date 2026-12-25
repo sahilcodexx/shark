@@ -109,10 +109,52 @@ fn scan_with_native_fs(
     Ok(())
 }
 
+fn glob_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0, 0);
+    let (mut star, mut retry) = (None, 0);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            retry = ti;
+            pi += 1;
+        } else if let Some(s) = star {
+            pi = s + 1;
+            retry += 1;
+            ti = retry;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
 /// Asynchronously search directory recursively for items matching a query string.
 pub fn recursive_search_async(
     dir: PathBuf,
     query: String,
+    cancellable: Arc<AtomicBool>,
+    sender: Sender<ScanMessage>,
+) {
+    recursive_search_with_options(dir, query, false, false, true, usize::MAX, cancellable, sender);
+}
+
+/// Configurable recursive search supporting default/gitignore skips, glob patterns, and caps.
+#[allow(clippy::too_many_arguments)]
+pub fn recursive_search_with_options(
+    dir: PathBuf,
+    query: String,
+    ignore_junk: bool,
+    case_sensitive: bool,
+    show_hidden: bool,
+    max_results: usize,
     cancellable: Arc<AtomicBool>,
     sender: Sender<ScanMessage>,
 ) {
@@ -122,42 +164,87 @@ pub fn recursive_search_async(
         }
 
         if !dir.exists() {
-            let _ = sender.send(ScanMessage::Error(format!("Path does not exist: {}", dir.display())));
+            let _ = sender.send(ScanMessage::Error(format!(
+                "Path does not exist: {}",
+                dir.display()
+            )));
             return;
         }
 
-        let q = query.trim().to_lowercase();
+        let trimmed = query.trim();
+        let q = if case_sensitive {
+            trimmed.to_string()
+        } else {
+            trimmed.to_lowercase()
+        };
+        let is_glob = q.contains('*') || q.contains('?');
         let mut stack = vec![dir];
-        let mut entries = Vec::with_capacity(128);
+        let mut entries = Vec::with_capacity(64);
         let mut total_items = 0;
         let mut total_bytes = 0;
 
         while let Some(current_dir) = stack.pop() {
-            if cancellable.load(Ordering::Relaxed) {
-                return;
+            if cancellable.load(Ordering::Relaxed) || total_items >= max_results {
+                break;
             }
+            let ignored: Vec<String> = if ignore_junk {
+                std::fs::read_to_string(current_dir.join(".gitignore"))
+                    .ok()
+                    .map(|text| {
+                        text.lines()
+                            .map(str::trim)
+                            .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with('!'))
+                            .map(|l| l.trim_end_matches('/').to_string())
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
 
             if let Ok(read_dir) = std::fs::read_dir(&current_dir) {
                 for res in read_dir {
-                    if cancellable.load(Ordering::Relaxed) {
-                        return;
+                    if cancellable.load(Ordering::Relaxed) || total_items >= max_results {
+                        break;
                     }
 
-                    if let Ok(fs_entry) = res {
-                        if let Ok(entry) = FileEntry::from_dir_entry(&fs_entry) {
-                            if entry.is_directory && !entry.is_symlink {
-                                stack.push(entry.path.clone());
-                            }
+                    if let Ok(fs_entry) = res
+                        && let Ok(entry) = FileEntry::from_dir_entry(&fs_entry)
+                    {
+                        if !show_hidden && entry.is_hidden {
+                            continue;
+                        }
+                        if ignore_junk
+                            && (matches!(
+                                entry.name.as_str(),
+                                ".git" | "node_modules" | "target" | ".cache"
+                            ) || ignored.iter().any(|pat| glob_match(pat, &entry.name)))
+                        {
+                            continue;
+                        }
+                        if entry.is_directory && !entry.is_symlink {
+                            stack.push(entry.path.clone());
+                        }
 
-                            if entry.name_lower.contains(&q) {
-                                total_items += 1;
-                                total_bytes += entry.size;
-                                entries.push(entry);
+                        let hay = if case_sensitive {
+                            &entry.name
+                        } else {
+                            &entry.name_lower
+                        };
+                        let matches = if is_glob {
+                            glob_match(&q, hay)
+                        } else {
+                            hay.contains(&q)
+                        };
+                        if matches {
+                            total_items += 1;
+                            total_bytes += entry.size;
+                            entries.push(entry);
 
-                                if entries.len() >= 64 {
-                                    let batch = std::mem::replace(&mut entries, Vec::with_capacity(128));
-                                    let _ = sender.send(ScanMessage::Batch(batch));
-                                }
+                            if entries.len() >= 64 {
+                                let batch =
+                                    std::mem::replace(&mut entries, Vec::with_capacity(64));
+                                let _ = sender.send(ScanMessage::Batch(batch));
                             }
                         }
                     }

@@ -13,6 +13,14 @@ pub fn command(command: Command, cancel: &AtomicBool) -> Result<(), String> {
     run_command(command, None, cancel, None, None)
 }
 
+pub(crate) fn command_with_timeout(
+    command: Command,
+    cancel: &AtomicBool,
+    timeout: Duration,
+) -> Result<(), String> {
+    run_command(command, None, cancel, Some(timeout), None)
+}
+
 fn run_command(
     mut command: Command,
     input: Option<String>,
@@ -144,6 +152,74 @@ fn parse_archive_members(text: &str, cancel: &AtomicBool) -> Result<Vec<ArchiveM
     Ok(members)
 }
 
+pub fn is_archive_path(path: &Path, content_type: &str) -> bool {
+    let lower = path.to_string_lossy().to_ascii_lowercase();
+    content_type.contains("archive")
+        || content_type.contains("zip")
+        || [
+            ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2", ".tar.zst", ".tzst",
+            ".tar", ".7z", ".rar", ".gz", ".xz", ".zst",
+        ]
+        .iter()
+        .any(|suffix| lower.ends_with(suffix))
+}
+
+pub fn strip_archive_extension(path: &Path) -> String {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let lower = name.to_ascii_lowercase();
+    for suffix in [
+        ".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tgz", ".txz", ".tbz2", ".tzst", ".zip",
+        ".tar", ".7z", ".rar", ".gz", ".xz", ".zst",
+    ] {
+        if lower.ends_with(suffix) && name.len() > suffix.len() {
+            return name[..name.len() - suffix.len()].to_string();
+        }
+    }
+    path.file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+
+pub fn extract_member(
+    archive_path: &Path,
+    member: &Path,
+    directory: &Path,
+    cancel: &AtomicBool,
+) -> Result<PathBuf, String> {
+    if member.components().any(|c| {
+        !matches!(
+            c,
+            std::path::Component::Normal(_) | std::path::Component::CurDir
+        )
+    }) {
+        return Err("Archive member path is unsafe".into());
+    }
+    let stage = tempfile::tempdir_in(directory).map_err(|e| e.to_string())?;
+    let mut cmd = Command::new("bsdtar");
+    cmd.args(["-x", "--no-same-owner", "--no-same-permissions", "-f"])
+        .arg(archive_path)
+        .arg("-C")
+        .arg(stage.path())
+        .arg("--")
+        .arg(member);
+    command_with_timeout(cmd, cancel, Duration::from_secs(60))?;
+    let extracted = stage.path().join(member);
+    if !extracted.exists() {
+        return Err("Archive member was not found".into());
+    }
+    let name = member
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or("Missing member name")?;
+    let target = super::operations::get_unique_path(directory, &name);
+    super::jobs::rename_no_replace(&extracted, &target).map_err(|e| e.to_string())?;
+    Ok(target)
+}
+
 pub fn archive(
     paths: &[PathBuf],
     directory: &Path,
@@ -158,16 +234,35 @@ pub fn archive(
         if paths.len() != 1 {
             return Err("Select one archive to extract".into());
         }
-        let output = stage.path().join("contents");
-        fs::create_dir(&output).map_err(|e| e.to_string())?;
-        let mut cmd = Command::new("bsdtar");
-        // libarchive rejects traversal through symlinks and parent-directory entries.
-        cmd.args(["-x", "--no-same-owner", "--no-same-permissions", "-f"])
-            .arg(&paths[0])
-            .arg("-C")
-            .arg(&output);
-        command(cmd, cancel)?;
-        output
+        let lower = paths[0].to_string_lossy().to_ascii_lowercase();
+        let single_codec = if !lower.ends_with(".tar.gz") && lower.ends_with(".gz") {
+            Some("gzip")
+        } else if !lower.ends_with(".tar.xz") && lower.ends_with(".xz") {
+            Some("xz")
+        } else if !lower.ends_with(".tar.zst") && lower.ends_with(".zst") {
+            Some("zstd")
+        } else {
+            None
+        };
+        if let Some(tool) = single_codec {
+            let output_path = stage.path().join("decompressed");
+            let file = fs::File::create(&output_path).map_err(|e| e.to_string())?;
+            let mut cmd = Command::new(tool);
+            cmd.args(["-dc", "--"]).arg(&paths[0]);
+            run_command(cmd, None, cancel, Some(Duration::from_secs(60)), Some(&file))?;
+            output_path
+        } else {
+            let output = stage.path().join("contents");
+            fs::create_dir(&output).map_err(|e| e.to_string())?;
+            let mut cmd = Command::new("bsdtar");
+            // libarchive rejects traversal through symlinks and parent-directory entries.
+            cmd.args(["-x", "--no-same-owner", "--no-same-permissions", "-f"])
+                .arg(&paths[0])
+                .arg("-C")
+                .arg(&output);
+            command_with_timeout(cmd, cancel, Duration::from_secs(120))?;
+            output
+        }
     } else {
         let output = stage.path().join("Archive.zip");
         let mut cmd = Command::new("bsdtar");
@@ -177,18 +272,14 @@ pub fn archive(
             let name = path.file_name().ok_or("Missing file name")?;
             cmd.arg("-C").arg(parent).arg(Path::new(".").join(name));
         }
-        command(cmd, cancel)?;
+        command_with_timeout(cmd, cancel, Duration::from_secs(120))?;
         output
     };
     if cancel.load(Ordering::Relaxed) {
         return Err("Cancelled".into());
     }
     let stem = if extract {
-        paths[0]
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned()
+        strip_archive_extension(&paths[0])
     } else {
         "Archive.zip".into()
     };
@@ -205,9 +296,30 @@ pub struct Drive {
     pub mountpoints: Vec<Option<String>>,
     pub fstype: Option<String>,
     #[serde(default)]
+    pub parttypename: Option<String>,
+    #[serde(default)]
     pub size: u64,
     #[serde(default)]
     pub children: Vec<Drive>,
+    #[serde(skip)]
+    pub usage: Option<(u64, u64)>,
+}
+
+fn stat_usage(mount: &Path) -> Option<(u64, u64)> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let cpath = CString::new(mount.as_os_str().as_bytes()).ok()?;
+    unsafe {
+        let mut stat: libc::statvfs = std::mem::zeroed();
+        if libc::statvfs(cpath.as_ptr(), &mut stat) == 0 {
+            let total = stat.f_blocks as u64 * stat.f_frsize as u64;
+            let avail = stat.f_bavail as u64 * stat.f_frsize as u64;
+            if total > 0 {
+                return Some((total.saturating_sub(avail), total));
+            }
+        }
+    }
+    None
 }
 
 impl Drive {
@@ -219,6 +331,27 @@ impl Drive {
             .min_by_key(|value| value.len())
             .map(PathBuf::from)
     }
+    pub fn is_system_partition(&self) -> bool {
+        if self.mount().is_some() {
+            return false;
+        }
+        let has_label = self.label.as_deref().is_some_and(|l| !l.trim().is_empty());
+        if has_label {
+            return false;
+        }
+        let part_type = self.parttypename.as_deref().unwrap_or("").to_lowercase();
+        if part_type.contains("efi")
+            || part_type.contains("reserved")
+            || part_type.contains("recovery")
+            || part_type.contains("bios boot")
+            || part_type.contains("swap")
+        {
+            return true;
+        }
+        // Hide unlabeled unmounted partitions under 2 GiB (typically boot/EFI/MSR/recovery).
+        self.size < 2 * 1024 * 1024 * 1024
+    }
+
     pub fn title(&self) -> String {
         if self.mount().as_deref() == Some(Path::new("/")) {
             return format!(
@@ -241,20 +374,16 @@ pub fn drives() -> Result<Vec<Drive>, String> {
     struct Devices {
         blockdevices: Vec<Drive>,
     }
-    let result = Command::new("lsblk")
-        .args([
-            "--json",
-            "--paths",
-            "--bytes",
-            "--output",
-            "NAME,LABEL,MOUNTPOINTS,FSTYPE,SIZE",
-        ])
-        .output()
-        .map_err(|e| e.to_string())?;
-    if !result.status.success() {
-        return Err(String::from_utf8_lossy(&result.stderr).into());
-    }
-    let devices: Devices = serde_json::from_slice(&result.stdout).map_err(|e| e.to_string())?;
+    let mut cmd = Command::new("lsblk");
+    cmd.args([
+        "--json",
+        "--paths",
+        "--bytes",
+        "--output",
+        "NAME,LABEL,MOUNTPOINTS,FSTYPE,PARTTYPENAME,SIZE",
+    ]);
+    let stdout = capture_with_timeout(cmd, &AtomicBool::new(false), Duration::from_secs(10))?;
+    let devices: Devices = serde_json::from_slice(&stdout).map_err(|e| e.to_string())?;
     fn flatten(drives: Vec<Drive>, result: &mut Vec<Drive>) {
         for mut drive in drives {
             flatten(std::mem::take(&mut drive.children), result);
@@ -266,6 +395,7 @@ pub fn drives() -> Result<Vec<Drive>, String> {
                     p.starts_with("/boot") || p.starts_with("/var") || p.starts_with("/usr")
                 })
             {
+                drive.usage = drive.mount().and_then(|m| stat_usage(&m));
                 result.push(drive);
             }
         }
@@ -345,7 +475,7 @@ pub fn connect(uri: &str, password: &str, cancel: &AtomicBool) -> Result<(), Str
     };
     let mut cmd = Command::new("gio");
     cmd.env("LC_ALL", "C").args(["mount", uri]);
-    run_command(cmd, input, cancel, None, None)
+    run_command(cmd, input, cancel, Some(Duration::from_secs(30)), None)
 }
 
 pub enum Preview {
@@ -355,6 +485,60 @@ pub enum Preview {
 }
 
 pub fn preview(path: &Path, kind: &str, cancel: &AtomicBool) -> Result<Preview, String> {
+    preview_page(path, kind, 1, cancel)
+}
+
+pub fn preview_metadata(path: &Path, kind: &str, cancel: &AtomicBool) -> Option<String> {
+    if kind.starts_with("image/") && kind != "image/svg+xml" {
+        return image::image_dimensions(path)
+            .ok()
+            .map(|(w, h)| format!("{w} × {h} px"));
+    }
+    if kind.starts_with("video/") || kind.starts_with("audio/") {
+        let mut cmd = Command::new("ffprobe");
+        cmd.args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration,bit_rate:stream=width,height",
+            "-of",
+            "default=noprint_wrappers=1",
+        ])
+        .arg(path);
+        let data = capture_with_timeout(cmd, cancel, Duration::from_secs(5)).ok()?;
+        let text = String::from_utf8_lossy(&data);
+        let mut parts = Vec::new();
+        let (mut width, mut height) = (None, None);
+        for line in text.lines() {
+            if let Some(v) = line.strip_prefix("width=") {
+                width = Some(v.to_string());
+            } else if let Some(v) = line.strip_prefix("height=") {
+                height = Some(v.to_string());
+            } else if let Some(v) = line.strip_prefix("duration=")
+                && let Ok(secs) = v.parse::<f64>()
+            {
+                let total = secs.round() as u64;
+                parts.push(format!("{}:{:02}", total / 60, total % 60));
+            } else if let Some(v) = line.strip_prefix("bit_rate=")
+                && let Ok(bps) = v.parse::<u64>()
+            {
+                parts.push(format!("{} kbps", bps / 1000));
+            }
+        }
+        if let (Some(w), Some(h)) = (width, height) {
+            parts.insert(0, format!("{w} × {h}"));
+        }
+        return (!parts.is_empty()).then(|| parts.join(" · "));
+    }
+    None
+}
+
+pub fn preview_page(
+    path: &Path,
+    kind: &str,
+    page: usize,
+    cancel: &AtomicBool,
+) -> Result<Preview, String> {
     if kind.starts_with("image/") {
         if kind == "image/svg+xml" {
             if path.metadata().map_err(|e| e.to_string())?.len() > 4 * 1024 * 1024 {
@@ -386,7 +570,8 @@ pub fn preview(path: &Path, kind: &str, cancel: &AtomicBool) -> Result<Preview, 
         let output = temp.path().join("preview.png");
         let mut cmd = if kind == "application/pdf" {
             let mut cmd = Command::new("pdftoppm");
-            cmd.args(["-f", "1", "-singlefile", "-scale-to", "1100", "-png"])
+            let page_str = page.max(1).to_string();
+            cmd.args(["-f", &page_str, "-singlefile", "-scale-to", "1100", "-png"])
                 .arg(path)
                 .arg(temp.path().join("preview"));
             cmd
@@ -405,7 +590,7 @@ pub fn preview(path: &Path, kind: &str, cancel: &AtomicBool) -> Result<Preview, 
             cmd
         };
         cmd.stdin(Stdio::null());
-        command(cmd, cancel)?;
+        command_with_timeout(cmd, cancel, Duration::from_secs(30))?;
         return Ok(Preview::Image(output, Some(temp)));
     }
     if kind.starts_with("text/")
@@ -472,6 +657,16 @@ mod tests {
         assert!(connect("sftp://user:secret@server", "", &cancel).is_err());
         assert!(connect("sftp://server", "secret", &cancel).is_err());
     }
+
+    #[test]
+    fn strip_archive_extension_handles_double_extensions() {
+        assert_eq!(strip_archive_extension(Path::new("backup.tar.gz")), "backup");
+        assert_eq!(strip_archive_extension(Path::new("src.tar.zst")), "src");
+        assert_eq!(strip_archive_extension(Path::new("notes.tgz")), "notes");
+        assert_eq!(strip_archive_extension(Path::new("archive.zip")), "archive");
+        assert!(is_archive_path(Path::new("x.tar.zst"), "application/octet-stream"));
+        assert!(is_archive_path(Path::new("x.rar"), "application/octet-stream"));
+    }
 }
 
 #[cfg(test)]
@@ -488,6 +683,15 @@ mod volume_tests {
         assert_eq!(drive.title(), "Data");
     }
     #[test]
+    fn system_partition_detection_hides_tiny_unlabeled_unmounted_volumes() {
+        let efi: Drive = serde_json::from_str(r#"{"name":"/dev/nvme0n1p4","label":null,"fstype":"vfat","mountpoints":[null],"size":536870912}"#).unwrap();
+        assert!(efi.is_system_partition());
+        let labeled: Drive = serde_json::from_str(r#"{"name":"/dev/sdb1","label":"Backup","fstype":"ext4","mountpoints":[null],"size":536870912}"#).unwrap();
+        assert!(!labeled.is_system_partition());
+        let big: Drive = serde_json::from_str(r#"{"name":"/dev/nvme0n1p2","label":null,"fstype":"ntfs","mountpoints":[null],"size":100000000000}"#).unwrap();
+        assert!(!big.is_system_partition());
+    }
+    #[test]
     fn desktop_timeout_stops_waiting() {
         let mut command = Command::new("sleep");
         command.arg("2");
@@ -501,6 +705,17 @@ mod volume_tests {
             )
             .unwrap_err()
             .contains("timed out")
+        );
+    }
+
+    #[test]
+    fn command_with_timeout_stops_hanging_process() {
+        let mut command = Command::new("sleep");
+        command.arg("2");
+        assert!(
+            command_with_timeout(command, &AtomicBool::new(false), Duration::from_millis(10))
+                .unwrap_err()
+                .contains("timed out")
         );
     }
     #[test]
@@ -535,4 +750,28 @@ mod volume_tests {
             .collect::<String>();
         assert!(parse_archive_members(&many, &cancel).is_err());
     }
+}
+
+pub fn capture(command: Command, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
+    capture_with_timeout(command, cancel, Duration::from_secs(60))
+}
+
+fn capture_with_timeout(
+    command: Command,
+    cancel: &AtomicBool,
+    timeout: Duration,
+) -> Result<Vec<u8>, String> {
+    use std::io::Seek;
+    let mut output = tempfile::tempfile().map_err(|e| e.to_string())?;
+    run_command(command, None, cancel, Some(timeout), Some(&output))?;
+    output.rewind().map_err(|e| e.to_string())?;
+    let mut data = Vec::new();
+    output
+        .take(16 * 1024 * 1024 + 1)
+        .read_to_end(&mut data)
+        .map_err(|e| e.to_string())?;
+    if data.len() > 16 * 1024 * 1024 {
+        return Err("Command output exceeds 16 MiB".into());
+    }
+    Ok(data)
 }

@@ -115,6 +115,69 @@ fn parse_date(value: &str) -> Result<std::time::SystemTime, String> {
     Ok(time.into())
 }
 
+fn apply_rename_template(
+    template: &str,
+    stem: &str,
+    ext: &str,
+    counter: Option<u64>,
+    date: &str,
+) -> String {
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        rest = &rest[open + 1..];
+        let Some(close) = rest.find('}') else {
+            out.push('{');
+            break;
+        };
+        let token = &rest[..close];
+        rest = &rest[close + 1..];
+        match token {
+            "name" => out.push_str(stem),
+            "ext" => out.push_str(ext),
+            "date" => out.push_str(date),
+            "upper" => out.push_str(&stem.to_uppercase()),
+            "lower" => out.push_str(&stem.to_lowercase()),
+            "title" => {
+                let mut cap = true;
+                for ch in stem.chars() {
+                    if ch.is_alphanumeric() {
+                        if cap {
+                            out.extend(ch.to_uppercase());
+                            cap = false;
+                        } else {
+                            out.extend(ch.to_lowercase());
+                        }
+                    } else {
+                        out.push(ch);
+                        cap = true;
+                    }
+                }
+            }
+            "counter" => {
+                if let Some(n) = counter {
+                    out.push_str(&n.to_string());
+                }
+            }
+            t if t.starts_with("counter:") => {
+                if let Some(n) = counter
+                    && let Ok(width) = t["counter:".len()..].parse::<usize>()
+                {
+                    out.push_str(&format!("{n:0width$}", width = width.min(12)));
+                }
+            }
+            other => {
+                out.push('{');
+                out.push_str(other);
+                out.push('}');
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 pub fn rename_plan(
     paths: &[PathBuf],
     find: &str,
@@ -133,29 +196,46 @@ pub fn rename_plan(
     };
     let mut targets = std::collections::BTreeSet::new();
     let mut plan = Vec::new();
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     for (index, path) in paths.iter().enumerate() {
-        let name = path
+        let raw_name = path
             .file_name()
             .and_then(|n| n.to_str())
             .ok_or("A selected filename is not valid Unicode")?;
-        let name = if find.is_empty() {
-            name.to_owned()
-        } else {
-            name.replace(find, replace)
+        let current_counter = match number {
+            Some(start) => Some(
+                start
+                    .checked_add(index as u64)
+                    .ok_or("Numbering is too large")?,
+            ),
+            None => None,
         };
-        let name = if let Some(start) = number {
+        let raw_path = Path::new(raw_name);
+        let raw_stem = raw_path.file_stem().unwrap_or_default().to_string_lossy();
+        let raw_ext = raw_path
+            .extension()
+            .map(|e| e.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let name = if find.is_empty() {
+            raw_name.to_owned()
+        } else {
+            raw_name.replace(find, replace)
+        };
+        let name = if prefix.contains('{') {
+            let expanded = apply_rename_template(prefix, &raw_stem, &raw_ext, current_counter, &today);
+            if !prefix.contains("{ext}") && !raw_ext.is_empty() && !expanded.ends_with(&format!(".{raw_ext}")) {
+                format!("{expanded}.{raw_ext}")
+            } else {
+                expanded
+            }
+        } else if let Some(n) = current_counter {
             let name = Path::new(&name);
             let stem = name.file_stem().unwrap_or_default().to_string_lossy();
             let ext = name
                 .extension()
                 .map(|e| format!(".{}", e.to_string_lossy()))
                 .unwrap_or_default();
-            format!(
-                "{prefix}{stem} {}{ext}",
-                start
-                    .checked_add(index as u64)
-                    .ok_or("Numbering is too large")?
-            )
+            format!("{prefix}{stem} {n}{ext}")
         } else {
             format!("{prefix}{name}")
         };
@@ -385,5 +465,16 @@ mod tests {
         assert_eq!(fs::read(&b).unwrap(), b"b");
         assert_eq!(fs::read(tb).unwrap(), b"occupied");
         assert!(!ta.exists());
+    }
+
+    #[test]
+    fn bulk_rename_supports_templates_and_case_transforms() {
+        let temp = tempfile::tempdir().unwrap();
+        let a = temp.path().join("my photo.png");
+        fs::write(&a, b"").unwrap();
+        let plan = rename_plan(&[a.clone()], "", "", "{title}_{counter:03}", "7").unwrap();
+        assert_eq!(plan[0].1.file_name().unwrap(), "My Photo_007.png");
+        let plan = rename_plan(&[a], "", "", "{upper}.{ext}", "").unwrap();
+        assert_eq!(plan[0].1.file_name().unwrap(), "MY PHOTO.png");
     }
 }
