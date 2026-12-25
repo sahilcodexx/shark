@@ -4,8 +4,11 @@
 use crate::models::file_entry::FileEntry;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::SystemTime;
+
+const MAX_CACHED_DIRS: usize = 64;
 
 /// Cached directory snapshot holding immutable file entries and metadata.
 #[derive(Clone, Debug)]
@@ -16,10 +19,17 @@ pub struct CachedDirectory {
     pub mtime: Option<SystemTime>,
 }
 
+struct CacheEntry {
+    dir: CachedDirectory,
+    last_used: AtomicU64,
+}
+
 /// Thread-safe directory cache with LRU eviction and background pre-warming.
 #[derive(Clone)]
 pub struct DirectoryCache {
-    storage: Arc<RwLock<HashMap<PathBuf, CachedDirectory>>>,
+    storage: Arc<RwLock<HashMap<PathBuf, CacheEntry>>>,
+    tick: Arc<AtomicU64>,
+    capacity: usize,
 }
 
 impl Default for DirectoryCache {
@@ -31,15 +41,25 @@ impl Default for DirectoryCache {
 impl DirectoryCache {
     /// Create a new, empty directory cache.
     pub fn new() -> Self {
+        Self::with_capacity(MAX_CACHED_DIRS)
+    }
+
+    pub fn with_capacity(capacity: usize) -> Self {
         Self {
-            storage: Arc::new(RwLock::new(HashMap::with_capacity(32))),
+            storage: Arc::new(RwLock::new(HashMap::with_capacity(capacity.min(32)))),
+            tick: Arc::new(AtomicU64::new(1)),
+            capacity: capacity.max(1),
         }
     }
 
-    /// Retrieve cached directory contents if present.
+    /// Retrieve cached directory contents if present and mark it as recently used.
     pub fn get(&self, path: &Path) -> Option<CachedDirectory> {
         let lock = self.storage.read().ok()?;
-        lock.get(path).cloned()
+        let entry = lock.get(path)?;
+        entry
+            .last_used
+            .store(self.tick.fetch_add(1, Ordering::Relaxed), Ordering::Relaxed);
+        Some(entry.dir.clone())
     }
 
     /// Check if the cache is still fresh by comparing the directory's filesystem mtime.
@@ -54,23 +74,30 @@ impl DirectoryCache {
         false
     }
 
-    /// Insert or update a directory cache entry with bounded capacity (max 64 directories).
+    /// Insert or update a directory cache entry with bounded LRU capacity.
     pub fn insert(&self, path: PathBuf, entries: Vec<FileEntry>, total_items: usize, total_bytes: u64) {
         let mtime = path.metadata().and_then(|m| m.modified()).ok();
+        let now = self.tick.fetch_add(1, Ordering::Relaxed);
         if let Ok(mut lock) = self.storage.write() {
-            // Cap memory usage: 64 directories of ~1000 items is ~15MB RAM max
-            if lock.len() >= 64 && !lock.contains_key(&path) {
-                if let Some(key) = lock.keys().next().cloned() {
-                    lock.remove(&key);
+            if lock.len() >= self.capacity && !lock.contains_key(&path) {
+                if let Some(oldest_key) = lock
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.last_used.load(Ordering::Relaxed))
+                    .map(|(key, _)| key.clone())
+                {
+                    lock.remove(&oldest_key);
                 }
             }
             lock.insert(
                 path,
-                CachedDirectory {
-                    entries: Arc::new(entries),
-                    total_items,
-                    total_bytes,
-                    mtime,
+                CacheEntry {
+                    dir: CachedDirectory {
+                        entries: Arc::new(entries),
+                        total_items,
+                        total_bytes,
+                        mtime,
+                    },
+                    last_used: AtomicU64::new(now),
                 },
             );
         }
@@ -84,8 +111,6 @@ impl DirectoryCache {
     }
 
     /// Pre-warm common sidebar favorite directories in a low-priority background thread.
-    /// This ensures that when the user clicks 'Downloads', 'Documents', etc., the files
-    /// appear instantly (0ms delay) just like in KDE Dolphin.
     pub fn warm_favorites(&self) {
         let cache = self.clone();
         std::thread::Builder::new()
@@ -101,18 +126,13 @@ impl DirectoryCache {
                 if let Some(p) = dirs::audio_dir() { favorites.push(p); }
 
                 for dir in favorites {
-                    if !dir.exists() {
+                    if !dir.exists() || cache.get(&dir).is_some() {
                         continue;
                     }
-                    if cache.get(&dir).is_some() {
-                        continue;
-                    }
-
                     if let Ok(read_dir) = std::fs::read_dir(&dir) {
                         let mut entries = Vec::with_capacity(128);
                         let mut total_items = 0;
                         let mut total_bytes = 0;
-
                         for res in read_dir.flatten() {
                             if let Ok(entry) = FileEntry::from_dir_entry(&res) {
                                 total_items += 1;
@@ -120,11 +140,31 @@ impl DirectoryCache {
                                 entries.push(entry);
                             }
                         }
-
                         cache.insert(dir, entries, total_items, total_bytes);
                     }
                 }
             })
             .ok();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn evicts_least_recently_used_entry() {
+        let cache = DirectoryCache::with_capacity(2);
+        let a = PathBuf::from("/tmp/a");
+        let b = PathBuf::from("/tmp/b");
+        let c = PathBuf::from("/tmp/c");
+        cache.insert(a.clone(), Vec::new(), 0, 0);
+        cache.insert(b.clone(), Vec::new(), 0, 0);
+        // Touch `a` so `b` becomes least recently used.
+        assert!(cache.get(&a).is_some());
+        cache.insert(c.clone(), Vec::new(), 0, 0);
+        assert!(cache.get(&a).is_some());
+        assert!(cache.get(&c).is_some());
+        assert!(cache.get(&b).is_none());
     }
 }
