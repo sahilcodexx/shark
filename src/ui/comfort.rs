@@ -6,6 +6,8 @@ use std::collections::{BTreeMap, VecDeque};
 pub(super) const SHORTCUTS: &[(&str, &str)] = &[
     ("Search", "ctrl-f"),
     ("Location", "ctrl-l"),
+    ("Toggle Sidebar", "ctrl-shift-b"),
+    ("Settings", "ctrl-alt-s"),
     ("Hidden files", "ctrl-h"),
     ("Copy", "ctrl-c"),
     ("Cut", "ctrl-x"),
@@ -27,12 +29,14 @@ pub(super) const SHORTCUTS: &[(&str, &str)] = &[
     ("Split view", "ctrl-d"),
     ("Search filters", "ctrl-shift-h"),
     ("Undo", "ctrl-z"),
+    ("Redo", "ctrl-shift-z"),
     ("Quick Look", "space"),
 ];
 
 const SHORTCUT_GROUPS: &[(&str, &[&str])] = &[
-    ("Navigation", &["Search", "Location", "Back", "Forward", "Parent folder", "Refresh"]),
-    ("Files", &["Copy", "Cut", "Paste", "Select all", "New folder", "Rename", "Trash", "Delete permanently", "Properties", "Undo"]),
+    ("Navigation", &["Search", "Location", "Toggle Sidebar", "Back", "Forward", "Parent folder", "Refresh"]),
+    ("App", &["Settings"]),
+    ("Files", &["Copy", "Cut", "Paste", "Select all", "New folder", "Rename", "Trash", "Delete permanently", "Properties", "Undo", "Redo"]),
     ("View & tabs", &["Hidden files", "New tab", "Close tab", "Next tab", "Previous tab", "Split view", "Search filters", "Quick Look"]),
 ];
 
@@ -104,11 +108,14 @@ pub(super) fn bind(
 
 impl MainWindow {
     pub(super) fn save_comfort(&self) {
-        let mut config = crate::config::Config::load();
-        config.shortcuts = self.comfort.shortcuts.clone();
-        config.reduced_motion = self.comfort.reduced_motion;
-        config.high_contrast = self.comfort.high_contrast;
-        config.save();
+        let shortcuts = self.comfort.shortcuts.clone();
+        let reduced_motion = self.comfort.reduced_motion;
+        let high_contrast = self.comfort.high_contrast;
+        crate::config::Config::update(|config| {
+            config.shortcuts = shortcuts;
+            config.reduced_motion = reduced_motion;
+            config.high_contrast = high_contrast;
+        });
     }
     pub(super) fn next_transfer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.operation.as_ref().is_some_and(|o| o.busy) {
@@ -279,7 +286,7 @@ impl MainWindow {
     }
     pub(super) fn render_shortcut_settings(&self, theme: &theme::ThemeColors, cx: &mut Context<Self>) -> Div {
         let query=self.comfort.query.to_lowercase();
-        let mut list=div().id("shortcut-list").track_scroll(&self.shortcut_scroll).pr_6().min_h_0().max_h(px((self.window_size.1 as f32 - 370.).clamp(100., 260.))).overflow_y_scroll().flex().flex_col().gap_1();
+        let mut list=div().id("shortcut-list").track_scroll(&self.shortcut_scroll).pr_6().min_h_0().max_h(px((self.window_size.1 as f32 - 310.).clamp(120., 280.))).overflow_y_scroll().flex().flex_col().gap_1();
         let mut count=0;
         for (heading, commands) in SHORTCUT_GROUPS {
             let commands=commands.iter().copied().filter(|name|name.to_lowercase().contains(&query)).collect::<Vec<_>>();
@@ -297,7 +304,7 @@ impl MainWindow {
                     .aria_label(format!("Change {name} shortcut"))
                     .on_click(cx.listener(move|this,_,window,cx|{this.comfort.capture=Some(name.to_owned());this.comfort.error=None;this.comfort.panel_focus.as_ref().unwrap().focus(window,cx);cx.notify();}));
                 if recording {binding=binding.bg(theme.selection).child(div().text_size(px(12.)).text_color(theme.text_primary).child("Press new keys…"));}
-                else {for key in keys {binding=binding.child(div().min_w(px(24.)).h(px(24.)).px_1().rounded(px(4.)).border_1().border_color(theme.button_border).bg(theme.search_fill).flex().items_center().justify_center().text_size(px(12.)).text_color(theme.text_primary).child(key));}}
+                else {for key in keys {binding=binding.child(div().min_w(px(24.)).h(px(24.)).px_1().rounded(px(5.)).bg(theme.search_fill).flex().items_center().justify_center().text_size(px(12.)).text_color(theme.text_primary).child(key));}}
                 let mut row=div().min_h(px(40.)).px_2().flex().when(self.window_size.0<560,|row|row.flex_wrap().py_1()).items_center().gap_2().rounded(px(6.)).hover(|s|s.bg(theme.button_hover))
                     .child(div().flex_1().min_w_0().when(self.window_size.0<560,|label|label.flex_none().w_full()).text_size(px(13.)).text_color(theme.text_primary).child(name)).child(binding);
                 if recording {row=row.child(theme_button(("cancel-binding",index),ButtonLook::Ghost,theme).w(px(56.)).rounded(px(6.)).child("Cancel").on_click(cx.listener(|this,_,_,cx|{this.comfort.capture=None;this.comfort.error=None;cx.notify();})));}
@@ -309,13 +316,13 @@ impl MainWindow {
                 if recording {if let Some(error)=&self.comfort.error{list=list.child(div().px_2().text_size(px(12.)).text_color(theme.text_primary).child(error.clone()));}}
             }
         }
-        if count==0 {list=list.child(div().py_4().child("No shortcuts match your search."));}
+        if count==0 {list=list.child(div().py_6().px_2().text_size(px(13.)).text_color(theme.text_muted).child("No shortcuts match your search."));}
         div().flex_none().flex().flex_col().gap_3()
-            .child(div().id("shortcut-filter").role(gpui::Role::TextInput).aria_label("Find a shortcut").cursor_text().min_h(px(36.)).px_3().rounded(px(7.)).border_1().border_color(theme.search_border).bg(theme.search_fill).flex().items_center().gap_2()
+            .child(div().id("shortcut-filter").role(gpui::Role::TextInput).aria_label("Find a shortcut").cursor_text().min_h(px(36.)).px_3().rounded(px(9.)).bg(theme.search_fill).hover(|style|style.bg(theme.button_hover)).flex().items_center().gap_2()
                 .on_click(cx.listener(|this,_,window,cx|{this.comfort.capture=None;this.comfort.error=None;this.comfort.panel_focus.as_ref().unwrap().focus(window,cx);cx.notify();}))
                 .child(icon("search",14.).text_color(theme.text_muted))
-                .child(div().flex_1().text_size(px(13.)).text_color(if self.comfort.query.is_empty(){theme.text_muted}else{theme.text_primary}).child(if self.comfort.query.is_empty(){"Find a shortcut…".into()}else{format!("{}|",self.comfort.query)}))
-                .when(!self.comfort.query.is_empty(), |row|row.child(icon_button("clear-shortcut-search","cancel-01",false,true).aria_label("Clear shortcut search").on_click(cx.listener(|this,_,_,cx|{this.comfort.query.clear();cx.notify();})))))
+                .child(div().flex_1().flex().items_center().gap(px(1.)).text_size(px(13.)).text_color(if self.comfort.query.is_empty(){theme.text_muted}else{theme.text_primary}).child(if self.comfort.query.is_empty(){"Find a shortcut…".to_owned()}else{self.comfort.query.clone()}).when(self.comfort.capture.is_none(),|row|row.child(div().w(px(1.5)).h(px(15.)).rounded_full().bg(theme.text_primary))))
+                .when(!self.comfort.query.is_empty(), |row|row.child(icon_button("clear-shortcut-search","cancel-01",false,true, theme).aria_label("Clear shortcut search").on_click(cx.listener(|this,_,_,cx|{this.comfort.query.clear();cx.notify();})))))
             .child(self.scroll_region("shortcut-rail",list.into_any_element(),self.shortcut_scroll.clone(),theme,cx))
             .child(div().flex().items_center().gap_3().child(div().flex_1().text_size(px(12.)).text_color(theme.text_muted).child("Click a key to edit. Changes save automatically."))
                 .child(theme_button("reset-shortcuts",ButtonLook::Ghost,theme).rounded(px(6.)).child("Reset All").on_click(cx.listener(|this,_,_,cx|{this.comfort.shortcuts.clear();this.comfort.capture=None;this.comfort.error=None;this.save_comfort();cx.notify();}))))
@@ -325,22 +332,43 @@ impl MainWindow {
         theme: &theme::ThemeColors,
         cx: &mut Context<Self>,
     ) -> Div {
-        let toggle = |id: &'static str, label: &'static str, enabled: bool| {
-            theme_button(id, ButtonLook::Ghost, theme).w_full().h(px(52.)).px_4().rounded(px(8.))
-                .justify_between().text_size(px(13.)).text_color(theme.text_primary).child(label)
-                .child(div().w(px(38.)).h(px(24.)).p(px(3.)).rounded_full()
-                    .bg(if enabled {theme.accent} else {theme.text_faint.opacity(0.35)})
-                    .flex().items_center().when(enabled, |s| s.justify_end())
-                    .child(div().size(px(18.)).rounded_full().bg(gpui::white())))
-        };
-        div().rounded(px(10.)).bg(theme.card).border_1().border_color(theme.surface_border)
-            .flex().flex_col().gap_1().p_2()
-            .child(toggle("reduce-motion", "Reduce motion", self.comfort.reduced_motion).on_click(cx.listener(|this, _, _, cx| {
-                this.comfort.reduced_motion=!this.comfort.reduced_motion;cx.set_reduce_motion(this.comfort.reduced_motion);this.save_comfort();cx.notify();
-            })))
-            .child(toggle("high-contrast", "High contrast", self.comfort.high_contrast).on_click(cx.listener(|this, _, _, cx| {
-                this.comfort.high_contrast=!this.comfort.high_contrast;this.save_comfort();cx.notify();
-            })))
+        div()
+            .rounded(px(12.))
+            .bg(theme.card)
+            .border_1()
+            .border_color(theme.surface_border)
+            .overflow_hidden()
+            .child(theme::settings_row(
+                "Reduce motion",
+                "Use simpler transitions across the interface",
+                theme::toggle_switch("reduce-motion", "Reduce motion", self.comfort.reduced_motion, theme)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.comfort.reduced_motion = !this.comfort.reduced_motion;
+                        cx.set_reduce_motion(this.comfort.reduced_motion);
+                        this.save_comfort();
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                theme,
+            ))
+            .child(
+                div()
+                    .h(px(1.))
+                    .mx_4()
+                    .bg(if theme.is_dark { gpui::rgba(0xffffff12) } else { gpui::rgba(0x00000010) }),
+            )
+            .child(theme::settings_row(
+                "High contrast",
+                "Increase contrast for text and borders",
+                theme::toggle_switch("high-contrast", "High contrast", self.comfort.high_contrast, theme)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.comfort.high_contrast = !this.comfort.high_contrast;
+                        this.save_comfort();
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                theme,
+            ))
     }
     pub(super) fn render_comfort(
         &self,

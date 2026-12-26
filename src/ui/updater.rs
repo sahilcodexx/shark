@@ -73,6 +73,10 @@ fn image_header(bytes: &[u8]) -> bool {
     bytes.starts_with(b"\x7fELF") && bytes.get(8..11) == Some(b"AI\x02")
 }
 
+fn release_download_url(tag_name: &str) -> String {
+    format!("https://github.com/{REPO}/releases/download/{tag_name}/{ASSET}")
+}
+
 fn fetch<T>(url: &str, consume: impl FnOnce(&mut dyn Read) -> io::Result<T>) -> io::Result<T> {
     let mut curl = Command::new("curl")
         .args([
@@ -198,10 +202,9 @@ pub(super) fn run(mut progress: impl FnMut(Update)) -> Result<Update, Box<dyn st
     // A sibling temporary file lets rename replace the installed image atomically.
     let mut temp = NamedTempFile::new_in(image.parent().ok_or("AppImage directory unavailable")?)?;
     progress(Update::Downloading(0, asset.size));
-    fetch(
-        &format!("https://github.com/{REPO}/releases/download/v{version}/{ASSET}"),
-        |input| download(input, temp.as_file_mut(), asset.size, digest, &mut progress),
-    )?;
+    fetch(&release_download_url(&release.tag_name), |input| {
+        download(input, temp.as_file_mut(), asset.size, digest, &mut progress)
+    })?;
     progress(Update::Installing);
     current.try_lock()?;
     let installed = fs::symlink_metadata(&image)?;
@@ -242,6 +245,18 @@ mod tests {
                 |_| {}
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn release_download_url_preserves_tag_with_or_without_v_prefix() {
+        assert_eq!(
+            release_download_url("v0.2.0"),
+            format!("https://github.com/{REPO}/releases/download/v0.2.0/{ASSET}")
+        );
+        assert_eq!(
+            release_download_url("0.2.0"),
+            format!("https://github.com/{REPO}/releases/download/0.2.0/{ASSET}")
         );
     }
 }

@@ -11,11 +11,13 @@ on:
     types: [published]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   appimage:
     runs-on: ubuntu-22.04
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
 
@@ -54,8 +56,9 @@ jobs:
 
           tool="$RUNNER_TEMP/appimagetool"
           curl --fail --silent --show-error --location --retry 3 \
-            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage \
+            https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage \
             --output "$tool"
+          echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  $tool" | sha256sum -c -
           chmod +x "$tool"
           mkdir -p dist
           ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$tool" "$appdir" dist/Shark-x86_64.AppImage
@@ -66,10 +69,27 @@ jobs:
           path: dist/Shark-x86_64.AppImage
           if-no-files-found: error
 
+  upload-release:
+    needs: appimage
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Shark-linux-x86_64
+          path: dist
+
       - name: Upload to Release
-        if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+        shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
         run: |
-          TAG="${{ github.event.release.tag_name || inputs.release_tag }}"
-          gh release upload "$TAG" dist/Shark-x86_64.AppImage --clobber
+          if [[ -z "$RELEASE_TAG" || "$RELEASE_TAG" == -* ]]; then
+            echo "Invalid release tag: $RELEASE_TAG" >&2
+            exit 1
+          fi
+          gh release upload "$RELEASE_TAG" dist/Shark-x86_64.AppImage --clobber

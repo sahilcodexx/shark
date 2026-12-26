@@ -26,6 +26,7 @@ pub(super) struct Inspection {
     show_all: bool,
     query: String,
     prefix: PathBuf,
+    selected_member: Option<PathBuf>,
     members: Vec<ArchiveMember>,
     differences: Vec<backend::Difference>,
     rows: Vec<InspectRow>,
@@ -182,6 +183,7 @@ impl MainWindow {
             show_all: false,
             query: String::new(),
             prefix: PathBuf::new(),
+            selected_member: None,
             members: Vec::new(),
             differences: Vec::new(),
             rows: Vec::new(),
@@ -468,6 +470,7 @@ impl MainWindow {
                                     cx.notify();
                                 }
                             } else if let Some(panel) = &mut this.inspection {
+                                panel.selected_member = Some(target.clone());
                                 panel.progress = format!("Member: {}", target.display());
                                 cx.notify();
                             }
@@ -680,6 +683,30 @@ impl MainWindow {
         let mut footer = div().flex().flex_wrap().justify_end().gap_2();
         if matches!(panel.kind, InspectKind::Archive) && panel.loaded {
             let archive = panel.path(0);
+            if let Some(member) = panel.selected_member.clone() {
+                let archive_m = archive.clone();
+                footer = footer.child(
+                    theme_button("inspection-extract-member", ButtonLook::Secondary, theme)
+                        .child("Extract Selected")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if this.operation.as_ref().is_some_and(|o| o.busy) {
+                                return;
+                            }
+                            let archive_m = archive_m.clone();
+                            let member = member.clone();
+                            let folder = archive_m
+                                .parent()
+                                .unwrap_or(&this.current_path)
+                                .to_owned();
+                            this.run_desktop_job("Extracting member", window, cx, move |cancel| {
+                                crate::filesystem::desktop::extract_member(
+                                    &archive_m, &member, &folder, cancel,
+                                )?;
+                                Ok(Vec::new())
+                            });
+                        })),
+                );
+            }
             footer = footer.child(
                 theme_button("inspection-extract", ButtonLook::Secondary, theme)
                     .child("Extract All…")
@@ -701,6 +728,96 @@ impl MainWindow {
                         });
                     })),
             );
+        }
+        if matches!(panel.kind, InspectKind::Compare) && panel.loaded {
+            let left_root = panel.path(0);
+            let right_root = panel.path(1);
+            let to_right: Vec<(PathBuf, PathBuf)> = panel
+                .differences
+                .iter()
+                .filter(|d| {
+                    d.different
+                        && matches!(
+                            d.status.as_str(),
+                            "Left only" | "Different size" | "Different contents" | "Different type"
+                        )
+                })
+                .filter_map(|d| {
+                    let src = left_root.join(&d.relative);
+                    src.exists().then(|| (src, right_root.join(&d.relative)))
+                })
+                .collect();
+            let to_left: Vec<(PathBuf, PathBuf)> = panel
+                .differences
+                .iter()
+                .filter(|d| d.different && d.status == "Right only")
+                .filter_map(|d| {
+                    let src = right_root.join(&d.relative);
+                    src.exists().then(|| (src, left_root.join(&d.relative)))
+                })
+                .collect();
+            if !to_right.is_empty() {
+                footer = footer.child(
+                    theme_button("compare-sync-right", ButtonLook::Secondary, theme)
+                        .child(format!("Sync → ({})", to_right.len()))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let pairs = to_right.clone();
+                            this.inspection = None;
+                            this.run_desktop_job("Syncing left to right", window, cx, move |cancel| {
+                                let plans = pairs
+                                    .into_iter()
+                                    .map(|(source, target)| jobs::Transfer {
+                                        source,
+                                        target,
+                                        collision: jobs::Collision::Replace,
+                                    })
+                                    .collect();
+                                let err = std::cell::RefCell::new(None);
+                                let undo = std::cell::RefCell::new(Vec::new());
+                                jobs::run(plans, false, Arc::new(AtomicBool::new(cancel.load(Ordering::Relaxed))), |event| {
+                                    if let jobs::Event::Done { undo: u, errors, .. } = event {
+                                        *undo.borrow_mut() = u;
+                                        if !errors.is_empty() {
+                                            *err.borrow_mut() = Some(errors.join("\n"));
+                                        }
+                                    }
+                                });
+                                if let Some(msg) = err.into_inner() { Err(msg) } else { Ok(undo.into_inner()) }
+                            });
+                        })),
+                );
+            }
+            if !to_left.is_empty() {
+                footer = footer.child(
+                    theme_button("compare-sync-left", ButtonLook::Secondary, theme)
+                        .child(format!("← Sync ({})", to_left.len()))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let pairs = to_left.clone();
+                            this.inspection = None;
+                            this.run_desktop_job("Syncing right to left", window, cx, move |cancel| {
+                                let plans = pairs
+                                    .into_iter()
+                                    .map(|(source, target)| jobs::Transfer {
+                                        source,
+                                        target,
+                                        collision: jobs::Collision::Replace,
+                                    })
+                                    .collect();
+                                let err = std::cell::RefCell::new(None);
+                                let undo = std::cell::RefCell::new(Vec::new());
+                                jobs::run(plans, false, Arc::new(AtomicBool::new(cancel.load(Ordering::Relaxed))), |event| {
+                                    if let jobs::Event::Done { undo: u, errors, .. } = event {
+                                        *undo.borrow_mut() = u;
+                                        if !errors.is_empty() {
+                                            *err.borrow_mut() = Some(errors.join("\n"));
+                                        }
+                                    }
+                                });
+                                if let Some(msg) = err.into_inner() { Err(msg) } else { Ok(undo.into_inner()) }
+                            });
+                        })),
+                );
+            }
         }
         if let Some(digest) = &panel.digest {
             let digest = digest.clone();
@@ -791,6 +908,7 @@ mod tests {
             show_all: false,
             query: String::new(),
             prefix: PathBuf::new(),
+            selected_member: None,
             members: Vec::new(),
             differences: Vec::new(),
             rows: Vec::new(),

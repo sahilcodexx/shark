@@ -106,27 +106,42 @@ fn test_sorting_entries() {
         },
     ];
 
+    use shark::ui::{MainWindow, SortBy};
+    let sizes = std::collections::BTreeMap::from([(std::path::PathBuf::from("/Folder B"), Some(100))]);
+
     // Directories first, then name ascending
-    entries.sort_by(|a, b| {
-        match (a.is_directory, b.is_directory) {
-            (true, false) => std::cmp::Ordering::Less,
-            (false, true) => std::cmp::Ordering::Greater,
-            _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-        }
-    });
+    entries.sort_by(|a, b| MainWindow::compare_browser_entries(a, b, SortBy::Name, false, true, &sizes));
     assert_eq!(entries[0].name, "Folder B");
     assert_eq!(entries[1].name, "alpha.png");
     assert_eq!(entries[2].name, "zeta.txt");
 
+    // Folders mixed with files, name descending
+    entries.sort_by(|a, b| MainWindow::compare_browser_entries(a, b, SortBy::Name, true, false, &sizes));
+    assert_eq!(entries[0].name, "zeta.txt");
+    assert_eq!(entries[1].name, "Folder B");
+    assert_eq!(entries[2].name, "alpha.png");
+
     // Directories first, then size descending
-    entries.sort_by(|a, b| {
-        match (a.is_directory, b.is_directory) {
-            (true, false) => std::cmp::Ordering::Less,
-            (false, true) => std::cmp::Ordering::Greater,
-            _ => b.size.cmp(&a.size),
-        }
-    });
+    entries.sort_by(|a, b| MainWindow::compare_browser_entries(a, b, SortBy::Size, true, true, &sizes));
     assert_eq!(entries[0].name, "Folder B");
     assert_eq!(entries[1].name, "alpha.png");
+    assert_eq!(entries[2].name, "zeta.txt");
+
+    // Folders mixed, size ascending uses cached folder size
+    entries.sort_by(|a, b| MainWindow::compare_browser_entries(a, b, SortBy::Size, false, false, &sizes));
+    assert_eq!(entries[0].name, "Folder B");
+    assert_eq!(entries[1].name, "zeta.txt");
+    assert_eq!(entries[2].name, "alpha.png");
+
+    // Modified ascending (folders mixed)
+    entries.sort_by(|a, b| MainWindow::compare_browser_entries(a, b, SortBy::Modified, false, false, &sizes));
+    assert_eq!(entries[0].name, "zeta.txt");
+    assert_eq!(entries[1].name, "Folder B");
+    assert_eq!(entries[2].name, "alpha.png");
+
+    // Type ascending (folders mixed)
+    entries.sort_by(|a, b| MainWindow::compare_browser_entries(a, b, SortBy::Type, false, false, &sizes));
+    assert_eq!(entries[0].name, "alpha.png");
+    assert_eq!(entries[1].name, "Folder B");
     assert_eq!(entries[2].name, "zeta.txt");
 }

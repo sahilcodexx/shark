@@ -1,5 +1,5 @@
+use log::{debug, info, warn};
 use std::ffi::c_void;
-use log::{info, warn};
 use wayland_backend::client::ObjectId;
 use wayland_backend::sys::client::Backend;
 use wayland_client::{
@@ -11,8 +11,7 @@ use wayland_protocols::ext::background_effect::v1::client::{
     ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1,
 };
 use wayland_protocols_plasma::blur::client::{
-    org_kde_kwin_blur::OrgKdeKwinBlur,
-    org_kde_kwin_blur_manager::OrgKdeKwinBlurManager,
+    org_kde_kwin_blur::OrgKdeKwinBlur, org_kde_kwin_blur_manager::OrgKdeKwinBlurManager,
 };
 
 use super::blur::{BlurEngineStatus, BlurProtocol};
@@ -41,7 +40,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for WaylandClientData {
             version,
         } = event
         {
-            state.advertised_globals.push(format!("{interface} v{version}"));
+            state
+                .advertised_globals
+                .push(format!("{interface} v{version}"));
             if interface == "wl_compositor" {
                 state.compositor = Some(registry.bind(name, version.min(6), qh, ()));
             } else if interface == "ext_background_effect_manager_v1" {
@@ -212,8 +213,9 @@ impl WaylandBlurSession {
         }
         .map_err(|e| format!("Failed to create ObjectId for wl_surface: {e}"))?;
 
-        let surface: wl_surface::WlSurface = wl_surface::WlSurface::from_id(&connection, surface_id)
-            .map_err(|e| format!("Failed to bind wl_surface proxy: {e}"))?;
+        let surface: wl_surface::WlSurface =
+            wl_surface::WlSurface::from_id(&connection, surface_id)
+                .map_err(|e| format!("Failed to bind wl_surface proxy: {e}"))?;
 
         // 5. Select blur protocol
         let (handler, protocol) = if let Some(ext_manager) = &state.ext_manager {
@@ -278,6 +280,9 @@ impl WaylandBlurSession {
     }
 
     pub fn update_bounds(&mut self, width: i32, height: i32) {
+        if width <= 0 || height <= 0 || (width, height) == self.current_bounds {
+            return;
+        }
         self.current_bounds = (width, height);
         if self.enabled {
             self.apply_region(width, height, true);
@@ -294,7 +299,7 @@ impl WaylandBlurSession {
                         region.add(0, 0, width, height);
                         effect_surface.set_blur_region(Some(&region));
                         region.destroy();
-                        info!("Applied ext-background-effect-v1 blur region: {width}x{height}");
+                        debug!("Applied ext-background-effect-v1 blur region: {width}x{height}");
                     }
                 } else {
                     effect_surface.set_blur_region(None);
@@ -310,9 +315,10 @@ impl WaylandBlurSession {
                         blur.set_region(Some(&region));
                         blur.commit();
                         region.destroy();
-                        info!("Applied org_kde_kwin_blur region: {width}x{height}");
+                        debug!("Applied org_kde_kwin_blur region: {width}x{height}");
                     }
                 } else {
+                    blur.set_region(None);
                     blur.commit();
                     info!("Cleared org_kde_kwin_blur region");
                 }
@@ -368,7 +374,7 @@ impl Drop for WaylandBlurSession {
 fn detect_compositor_name() -> String {
     // 1. Check niri socket or running process
     if std::env::var("NIRI_SOCKET").is_ok() {
-        return "niri 26.04 (Wayland)".to_string();
+        return "niri (Wayland)".to_string();
     }
     // 2. Check XDG_CURRENT_DESKTOP
     if let Ok(desktop) = std::env::var("XDG_CURRENT_DESKTOP") {

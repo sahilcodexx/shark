@@ -6,19 +6,29 @@ pub(super) struct ScrollDrag {
     handle: gpui::ScrollHandle,
     bounds: gpui::Bounds<gpui::Pixels>,
     grip: f32,
+    content_height: Option<f32>,
 }
+
 fn geometry(viewport: f32, maximum: f32, offset: f32) -> Option<(f32, f32)> {
     if viewport <= 0. || maximum <= 0. {
         return None;
     }
     let thumb = (viewport * viewport / (viewport + maximum))
-        .max(24.)
+        .max(32.)
         .min(viewport);
     Some((
         thumb,
         (-offset / maximum).clamp(0., 1.) * (viewport - thumb),
     ))
 }
+
+fn effective_max(viewport: f32, handle: &gpui::ScrollHandle, content_height: Option<f32>) -> f32 {
+    match content_height {
+        Some(total) => (total - viewport).max(0.),
+        None => f32::from(handle.max_offset().y).max(0.),
+    }
+}
+
 impl MainWindow {
     pub(super) fn scroll_region(
         &self,
@@ -28,10 +38,31 @@ impl MainWindow {
         theme: &theme::ThemeColors,
         cx: &mut Context<Self>,
     ) -> Div {
+        self.scroll_region_sized(id, content, handle, None, theme, cx)
+    }
+
+    pub(super) fn scroll_region_sized(
+        &self,
+        id: &'static str,
+        content: AnyElement,
+        handle: gpui::ScrollHandle,
+        content_height: Option<f32>,
+        theme: &theme::ThemeColors,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let bounds = Rc::new(Cell::new(None::<gpui::Bounds<gpui::Pixels>>));
         let measured = bounds.clone();
         let painted = handle.clone();
-        let color = theme.text_muted.opacity(0.6);
+        let color: gpui::Hsla = if theme.is_dark {
+            gpui::rgba(0xffffff66).into()
+        } else {
+            gpui::rgba(0x00000055).into()
+        };
+        let border: gpui::Hsla = if theme.is_dark {
+            gpui::rgba(0x00000033).into()
+        } else {
+            gpui::rgba(0xffffff44).into()
+        };
         div()
             .relative()
             .flex_shrink_0()
@@ -46,7 +77,7 @@ impl MainWindow {
                     .right_0()
                     .top_0()
                     .bottom_0()
-                    .w(px(24.))
+                    .w(px(18.))
                     .cursor_pointer()
                     .on_mouse_down(
                         MouseButton::Left,
@@ -54,9 +85,10 @@ impl MainWindow {
                             let Some(bounds) = bounds.get() else {
                                 return;
                             };
-                            let maximum = f32::from(handle.max_offset().y);
+                            let viewport = f32::from(bounds.size.height);
+                            let maximum = effective_max(viewport, &handle, content_height);
                             let Some((thumb, top)) = geometry(
-                                f32::from(bounds.size.height),
+                                viewport,
                                 maximum,
                                 f32::from(handle.offset().y),
                             ) else {
@@ -72,6 +104,7 @@ impl MainWindow {
                                 handle: handle.clone(),
                                 bounds,
                                 grip,
+                                content_height,
                             });
                             this.move_scrollbar(event.position, cx);
                             cx.stop_propagation();
@@ -81,19 +114,23 @@ impl MainWindow {
                         gpui::canvas(
                             move |bounds, _, _| measured.set(Some(bounds)),
                             move |bounds, _, window, _| {
+                                let viewport = f32::from(bounds.size.height);
+                                let maximum = effective_max(viewport, &painted, content_height);
                                 let Some((thumb, top)) = geometry(
-                                    f32::from(bounds.size.height),
-                                    f32::from(painted.max_offset().y),
+                                    viewport,
+                                    maximum,
                                     f32::from(painted.offset().y),
                                 ) else {
                                     return;
                                 };
                                 let rect = gpui::Bounds::new(
-                                    gpui::point(bounds.left() + px(15.), bounds.top() + px(top)),
-                                    gpui::size(px(6.), px(thumb)),
+                                    gpui::point(bounds.left() + px(9.), bounds.top() + px(top + 2.)),
+                                    gpui::size(px(6.), px((thumb - 4.).max(24.))),
                                 );
                                 let mut quad = gpui::fill(rect, color);
                                 quad.corner_radii = px(3.).into();
+                                quad.border_widths = px(0.5).into();
+                                quad.border_color = border;
                                 window.paint_quad(quad);
                             },
                         )
@@ -101,6 +138,7 @@ impl MainWindow {
                     ),
             )
     }
+
     pub(super) fn move_scrollbar(
         &mut self,
         position: gpui::Point<gpui::Pixels>,
@@ -110,7 +148,7 @@ impl MainWindow {
             return;
         };
         let viewport = f32::from(drag.bounds.size.height);
-        let maximum = f32::from(drag.handle.max_offset().y);
+        let maximum = effective_max(viewport, &drag.handle, drag.content_height);
         let Some((thumb, _)) = geometry(viewport, maximum, 0.) else {
             return;
         };
@@ -125,6 +163,7 @@ impl MainWindow {
         }
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::geometry;

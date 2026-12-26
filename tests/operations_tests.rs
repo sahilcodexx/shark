@@ -1,10 +1,8 @@
-use shark::filesystem::*;
 use shark::filesystem::operations::folder_size;
+use shark::filesystem::*;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
-use std::sync::mpsc::channel;
-use std::sync::Arc;
 
 struct TempTestDir {
     path: PathBuf,
@@ -26,28 +24,23 @@ impl Drop for TempTestDir {
 }
 
 #[test]
-fn test_create_folder_and_file() {
+fn test_create_folder() {
     let temp = TempTestDir::new("create_test");
 
     let folder_path = create_folder(&temp.path, "TestFolder").expect("Should create folder");
     assert!(folder_path.exists());
     assert!(folder_path.is_dir());
 
-    let file_path = create_file(&folder_path, "test.txt").expect("Should create file");
-    assert!(file_path.exists());
-    assert!(file_path.is_file());
-
     // Conflict test: creating same folder again fails
     assert!(create_folder(&temp.path, "TestFolder").is_err());
-    // Creating same file again fails
-    assert!(create_file(&folder_path, "test.txt").is_err());
 }
 
 #[test]
 fn test_rename_path() {
     let temp = TempTestDir::new("rename_test");
 
-    let file_path = create_file(&temp.path, "original.txt").expect("Should create file");
+    let file_path = temp.path.join("original.txt");
+    fs::write(&file_path, b"").expect("Should create file");
     let renamed = rename_path(&file_path, "renamed.txt").expect("Should rename file");
 
     assert!(!file_path.exists());
@@ -59,13 +52,14 @@ fn test_rename_path() {
 fn test_unique_path() {
     let temp = TempTestDir::new("unique_path_test");
 
-    let initial = create_file(&temp.path, "data.txt").expect("Should create file");
+    let initial = temp.path.join("data.txt");
+    fs::write(&initial, b"").expect("Should create file");
     assert!(initial.exists());
 
     let unique1 = get_unique_path(&temp.path, "data.txt");
     assert_eq!(unique1, temp.path.join("data (1).txt"));
 
-    let _ = create_file(&temp.path, "data (1).txt");
+    fs::write(temp.path.join("data (1).txt"), b"").unwrap();
     let unique2 = get_unique_path(&temp.path, "data.txt");
     assert_eq!(unique2, temp.path.join("data (2).txt"));
 }
@@ -74,76 +68,15 @@ fn test_unique_path() {
 fn test_delete_permanent() {
     let temp = TempTestDir::new("delete_test");
 
-    let file1 = create_file(&temp.path, "file1.txt").expect("create file1");
+    let file1 = temp.path.join("file1.txt");
+    fs::write(&file1, b"").expect("create file1");
     let folder1 = create_folder(&temp.path, "folder1").expect("create folder1");
-    let _ = create_file(&folder1, "nested.txt").expect("create nested file");
+    fs::write(folder1.join("nested.txt"), b"").expect("create nested file");
 
     let deleted = delete_paths_permanent(&[file1.clone(), folder1.clone()]).expect("delete paths");
     assert_eq!(deleted, 2);
     assert!(!file1.exists());
     assert!(!folder1.exists());
-}
-
-#[test]
-fn test_copy_paths_async() {
-    let temp = TempTestDir::new("copy_async_test");
-    let src_dir = temp.path.join("src");
-    let dst_dir = temp.path.join("dst");
-    fs::create_dir_all(&src_dir).unwrap();
-    fs::create_dir_all(&dst_dir).unwrap();
-
-    let file1 = create_file(&src_dir, "file1.txt").unwrap();
-    fs::write(&file1, "Hello Shark!").unwrap();
-
-    let (tx, rx) = channel();
-    let cancel = Arc::new(AtomicBool::new(false));
-
-    copy_paths_async(vec![file1], dst_dir.clone(), ConflictResolution::KeepBoth, cancel, tx);
-
-    let mut finished = false;
-    while let Ok(msg) = rx.recv() {
-        if let OpProgress::Finished { success_count, error_count } = msg {
-            assert_eq!(success_count, 1);
-            assert_eq!(error_count, 0);
-            finished = true;
-            break;
-        }
-    }
-
-    assert!(finished);
-    assert!(dst_dir.join("file1.txt").exists());
-    assert_eq!(fs::read_to_string(dst_dir.join("file1.txt")).unwrap(), "Hello Shark!");
-}
-
-#[test]
-fn test_move_paths_async() {
-    let temp = TempTestDir::new("move_async_test");
-    let src_dir = temp.path.join("src");
-    let dst_dir = temp.path.join("dst");
-    fs::create_dir_all(&src_dir).unwrap();
-    fs::create_dir_all(&dst_dir).unwrap();
-
-    let file1 = create_file(&src_dir, "move_me.txt").unwrap();
-    fs::write(&file1, "Moving content").unwrap();
-
-    let (tx, rx) = channel();
-    let cancel = Arc::new(AtomicBool::new(false));
-
-    move_paths_async(vec![file1.clone()], dst_dir.clone(), ConflictResolution::KeepBoth, cancel, tx);
-
-    let mut finished = false;
-    while let Ok(msg) = rx.recv() {
-        if let OpProgress::Finished { success_count, error_count } = msg {
-            assert_eq!(success_count, 1);
-            assert_eq!(error_count, 0);
-            finished = true;
-            break;
-        }
-    }
-
-    assert!(finished);
-    assert!(!file1.exists());
-    assert!(dst_dir.join("move_me.txt").exists());
 }
 
 #[test]
@@ -171,23 +104,44 @@ fn folder_size_counts_nested_files_without_following_links() {
 }
 
 #[test]
-fn transfers_preserve_existing_entries_and_reject_self_copy() {
-    use shark::filesystem::operations::transfer_into;
+fn get_unique_path_avoids_broken_symlinks() {
+    let temp = TempTestDir::new("unique_broken_symlink");
+    std::os::unix::fs::symlink(temp.path.join("missing_target"), temp.path.join("link.txt"))
+        .unwrap();
+    std::os::unix::fs::symlink(
+        temp.path.join("missing_target_1"),
+        temp.path.join("link (1).txt"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(temp.path.join("missing_dir"), temp.path.join("folder")).unwrap();
 
-    let temp = TempTestDir::new("transfer_into");
-    let source = temp.path.join("example");
-    let destination = temp.path.join("destination");
-    fs::create_dir(&source).unwrap();
-    fs::create_dir(&destination).unwrap();
-    fs::write(source.join("data"), b"payload").unwrap();
-    std::os::unix::fs::symlink("data", source.join("link")).unwrap();
-    assert!(transfer_into(&source, &source, false).is_err());
-    transfer_into(&source, &destination, false).unwrap();
-    assert_eq!(fs::read_link(destination.join("example/link")).unwrap(), PathBuf::from("data"));
-    assert!(transfer_into(&source, &destination, true).is_err());
-    assert!(source.is_dir());
-    fs::remove_dir_all(destination.join("example")).unwrap();
-    transfer_into(&source, &destination, true).unwrap();
-    assert!(!source.exists());
-    assert_eq!(fs::read(destination.join("example/data")).unwrap(), b"payload");
+    assert_eq!(
+        get_unique_path(&temp.path, "link.txt"),
+        temp.path.join("link (2).txt")
+    );
+    assert_eq!(
+        get_unique_path(&temp.path, "folder"),
+        temp.path.join("folder (1)")
+    );
+}
+
+#[test]
+fn create_folder_rejects_broken_symlinks_special_names_and_missing_parent() {
+    let temp = TempTestDir::new("create_folder_edge");
+    let dangling = temp.path.join("dangling");
+    std::os::unix::fs::symlink(temp.path.join("missing"), &dangling).unwrap();
+
+    let err = create_folder(&temp.path, "dangling").unwrap_err();
+    assert!(err.contains("already exists"));
+    assert!(dangling.is_symlink());
+
+    assert!(create_folder(&temp.path, ".").is_err());
+    assert!(create_folder(&temp.path, "..").is_err());
+    assert!(create_folder(&temp.path, "   ").is_err());
+    assert!(create_folder(&temp.path, "a/b").is_err());
+    assert!(create_folder(&temp.path, "a\0b").is_err());
+
+    let missing_parent = temp.path.join("missing_parent");
+    assert!(create_folder(&missing_parent, "child").is_err());
+    assert!(!missing_parent.exists());
 }

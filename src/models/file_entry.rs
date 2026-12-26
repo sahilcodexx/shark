@@ -171,6 +171,9 @@ impl FileEntry {
             "sql" | "sqlite" | "db" => "application/x-sqlite3",
             "zip" => "application/zip",
             "tar" | "gz" | "xz" | "bz2" | "zst" | "7z" | "rar" => "application/x-archive",
+            "apk" | "aab" => "application/vnd.android.package-archive",
+            "deb" => "application/vnd.debian.binary-package",
+            "rpm" => "application/x-rpm",
             "sh" | "bash" | "zsh" => "application/x-shellscript",
             "iso" => "application/x-cd-image",
             "appimage" => "application/vnd.appimage",
@@ -192,7 +195,12 @@ impl FileEntry {
             "video"
         } else if content_type.starts_with("audio/") {
             "audio"
-        } else if content_type.contains("archive") || content_type.contains("zip") || content_type.contains("tar") {
+        } else if content_type.contains("archive")
+            || content_type.contains("zip")
+            || content_type.contains("tar")
+            || content_type.contains("package")
+            || content_type == "application/x-rpm"
+        {
             "archive"
         } else if content_type == "text/csv" || filename.to_lowercase().ends_with(".csv") || filename.to_lowercase().ends_with(".tsv") {
             "table"

@@ -23,6 +23,9 @@ BUILD_RELEASE=true
 USE_DEBUG=false
 OUTPUT_DIR="$REPO_ROOT/dist"
 
+APPIMAGETOOL_VERSION="1.9.1"
+APPIMAGETOOL_SHA256="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --no-build)
@@ -35,6 +38,10 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -o|--output)
+      if [ $# -lt 2 ]; then
+        echo "Error: $1 requires a directory argument" >&2
+        exit 1
+      fi
       OUTPUT_DIR="$2"
       shift 2
       ;;
@@ -60,7 +67,7 @@ cd "$REPO_ROOT"
 # 1. Compile Shark binary if requested
 if [ "$BUILD_RELEASE" = true ]; then
   echo "==> Building Shark in release mode..."
-  cargo build --release
+  cargo build --locked --release
   BINARY="$REPO_ROOT/target/release/shark"
 elif [ "$USE_DEBUG" = true ]; then
   BINARY="$REPO_ROOT/target/debug/shark"
@@ -70,7 +77,7 @@ fi
 
 if [ ! -f "$BINARY" ]; then
   echo "Error: Binary not found at $BINARY" >&2
-  echo "Run without --no-build or compile first using 'cargo build --release'." >&2
+  echo "Run without --no-build or compile first using 'cargo build --locked --release'." >&2
   exit 1
 fi
 
@@ -95,13 +102,14 @@ install -Dm755 "$REPO_ROOT/packaging/AppRun" "$APPDIR/AppRun"
 install -Dm644 "$REPO_ROOT/packaging/shark.desktop" "$APPDIR/usr/share/applications/shark.desktop"
 install -Dm644 "$REPO_ROOT/assets/icons/shark.svg" "$APPDIR/usr/share/icons/hicolor/scalable/apps/shark.svg"
 
-# Resize PNG icon if imagemagick / convert is available, else copy
+# Resize PNG icon to 256x256 with ImageMagick
 if command -v magick >/dev/null 2>&1; then
   magick "$REPO_ROOT/assets/icons/shark.png" -resize 256x256 "$APPDIR/usr/share/icons/hicolor/256x256/apps/shark.png"
 elif command -v convert >/dev/null 2>&1; then
   convert "$REPO_ROOT/assets/icons/shark.png" -resize 256x256 "$APPDIR/usr/share/icons/hicolor/256x256/apps/shark.png"
 else
-  cp "$REPO_ROOT/assets/icons/shark.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/shark.png"
+  echo "Error: ImageMagick ('magick' or 'convert') is required to resize the 256x256 icon." >&2
+  exit 1
 fi
 
 # AppDir standard symlinks
@@ -120,21 +128,25 @@ if command -v ldconfig >/dev/null 2>&1; then
   done
 fi
 
-# 4. Locate or download appimagetool
+# 4. Locate or download pinned, verified appimagetool
 APPIMAGE_TOOL=""
 if command -v appimagetool >/dev/null 2>&1; then
   APPIMAGE_TOOL="appimagetool"
 elif [ -x "$REPO_ROOT/target/appimagetool" ]; then
   APPIMAGE_TOOL="$REPO_ROOT/target/appimagetool"
-elif [ -x "/tmp/appimagetool" ]; then
-  APPIMAGE_TOOL="/tmp/appimagetool"
+  echo "${APPIMAGETOOL_SHA256}  ${APPIMAGE_TOOL}" | sha256sum -c -
 else
-  echo "==> appimagetool not found locally. Downloading continuous release..."
+  echo "==> Downloading appimagetool ${APPIMAGETOOL_VERSION}..."
   mkdir -p "$REPO_ROOT/target"
   APPIMAGE_TOOL="$REPO_ROOT/target/appimagetool"
-  curl --fail --silent --show-error --location --retry 3 \
-    https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage \
-    --output "$APPIMAGE_TOOL"
+  if ! curl --fail --silent --show-error --location --retry 3 \
+    "https://github.com/AppImage/appimagetool/releases/download/${APPIMAGETOOL_VERSION}/appimagetool-x86_64.AppImage" \
+    --output "$APPIMAGE_TOOL" \
+    || ! echo "${APPIMAGETOOL_SHA256}  ${APPIMAGE_TOOL}" | sha256sum -c -; then
+    rm -f "$APPIMAGE_TOOL"
+    echo "Error: Failed to download or verify appimagetool ${APPIMAGETOOL_VERSION}." >&2
+    exit 1
+  fi
   chmod +x "$APPIMAGE_TOOL"
 fi
 

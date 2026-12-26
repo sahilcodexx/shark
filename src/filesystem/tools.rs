@@ -115,6 +115,69 @@ fn parse_date(value: &str) -> Result<std::time::SystemTime, String> {
     Ok(time.into())
 }
 
+fn apply_rename_template(
+    template: &str,
+    stem: &str,
+    ext: &str,
+    counter: Option<u64>,
+    date: &str,
+) -> String {
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        rest = &rest[open + 1..];
+        let Some(close) = rest.find('}') else {
+            out.push('{');
+            break;
+        };
+        let token = &rest[..close];
+        rest = &rest[close + 1..];
+        match token {
+            "name" => out.push_str(stem),
+            "ext" => out.push_str(ext),
+            "date" => out.push_str(date),
+            "upper" => out.push_str(&stem.to_uppercase()),
+            "lower" => out.push_str(&stem.to_lowercase()),
+            "title" => {
+                let mut cap = true;
+                for ch in stem.chars() {
+                    if ch.is_alphanumeric() {
+                        if cap {
+                            out.extend(ch.to_uppercase());
+                            cap = false;
+                        } else {
+                            out.extend(ch.to_lowercase());
+                        }
+                    } else {
+                        out.push(ch);
+                        cap = true;
+                    }
+                }
+            }
+            "counter" => {
+                if let Some(n) = counter {
+                    out.push_str(&n.to_string());
+                }
+            }
+            t if t.starts_with("counter:") => {
+                if let Some(n) = counter
+                    && let Ok(width) = t["counter:".len()..].parse::<usize>()
+                {
+                    out.push_str(&format!("{n:0width$}", width = width.min(12)));
+                }
+            }
+            other => {
+                out.push('{');
+                out.push_str(other);
+                out.push('}');
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 pub fn rename_plan(
     paths: &[PathBuf],
     find: &str,
@@ -133,29 +196,52 @@ pub fn rename_plan(
     };
     let mut targets = std::collections::BTreeSet::new();
     let mut plan = Vec::new();
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     for (index, path) in paths.iter().enumerate() {
-        let name = path
+        let raw_name = path
             .file_name()
             .and_then(|n| n.to_str())
             .ok_or("A selected filename is not valid Unicode")?;
-        let name = if find.is_empty() {
-            name.to_owned()
-        } else {
-            name.replace(find, replace)
+        let current_counter = match number {
+            Some(start) => Some(
+                start
+                    .checked_add(index as u64)
+                    .ok_or("Numbering is too large")?,
+            ),
+            None => None,
         };
-        let name = if let Some(start) = number {
+        let name = if find.is_empty() {
+            raw_name.to_owned()
+        } else {
+            raw_name.replace(find, replace)
+        };
+        if name.contains(['/', '\0']) {
+            return Err("A new filename contains a slash or is empty".into());
+        }
+        let name = if prefix.contains('{') {
+            let name_path = Path::new(&name);
+            let stem = name_path.file_stem().unwrap_or_default().to_string_lossy();
+            let ext = name_path
+                .extension()
+                .map(|e| e.to_string_lossy())
+                .unwrap_or_default();
+            let expanded = apply_rename_template(prefix, &stem, &ext, current_counter, &today);
+            if !prefix.contains("{ext}")
+                && !ext.is_empty()
+                && !expanded.ends_with(&format!(".{ext}"))
+            {
+                format!("{expanded}.{ext}")
+            } else {
+                expanded
+            }
+        } else if let Some(n) = current_counter {
             let name = Path::new(&name);
             let stem = name.file_stem().unwrap_or_default().to_string_lossy();
             let ext = name
                 .extension()
                 .map(|e| format!(".{}", e.to_string_lossy()))
                 .unwrap_or_default();
-            format!(
-                "{prefix}{stem} {}{ext}",
-                start
-                    .checked_add(index as u64)
-                    .ok_or("Numbering is too large")?
-            )
+            format!("{prefix}{stem} {n}{ext}")
         } else {
             format!("{prefix}{name}")
         };
@@ -217,6 +303,57 @@ pub struct Duplicates {
     pub unreadable: usize,
 }
 
+const DUPLICATE_PREHASH_THRESHOLD: u64 = 64 * 1024;
+const DUPLICATE_PREHASH_BYTES: usize = 4096;
+
+fn hash_file_bounded<const BUF: usize>(
+    path: &Path,
+    max_bytes: Option<usize>,
+    cancel: &AtomicBool,
+    inodes: &mut std::collections::BTreeSet<(u64, u64)>,
+) -> io::Result<Option<[u8; 32]>> {
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let before = file.metadata()?;
+    if !before.is_file() || !inodes.insert((before.dev(), before.ino())) {
+        return Ok(None);
+    }
+    let mut hash = Sha256::new();
+    let mut buffer = [0u8; BUF];
+    let mut remaining = max_bytes;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "Cancelled"));
+        }
+        let max_read = remaining.map_or(BUF, |r| r.min(BUF));
+        if max_read == 0 {
+            break;
+        }
+        let n = match file.read(&mut buffer[..max_read]) {
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if n == 0 {
+            break;
+        }
+        hash.update(&buffer[..n]);
+        if let Some(ref mut r) = remaining {
+            *r -= n;
+        }
+    }
+    let after = file.metadata()?;
+    if before.len() != after.len()
+        || before.mtime() != after.mtime()
+        || before.mtime_nsec() != after.mtime_nsec()
+    {
+        return Err(io::Error::other("File changed during comparison"));
+    }
+    Ok(Some(hash.finalize().into()))
+}
+
 pub fn duplicates(root: &Path, cancel: &AtomicBool) -> Result<Duplicates, String> {
     let mut sizes = BTreeMap::<u64, Vec<PathBuf>>::new();
     let mut pending = vec![root.to_owned()];
@@ -246,50 +383,50 @@ pub fn duplicates(root: &Path, cancel: &AtomicBool) -> Result<Duplicates, String
         }
     }
     let mut groups = Vec::new();
-    for paths in sizes.into_values().filter(|paths| paths.len() > 1) {
-        let mut hashes = BTreeMap::<Vec<u8>, Vec<PathBuf>>::new();
-        let mut inodes = std::collections::BTreeSet::new();
-        for path in paths {
-            if cancel.load(Ordering::Relaxed) {
-                return Err("Cancelled".into());
+    for (file_size, paths) in sizes.into_iter().filter(|(_, paths)| paths.len() > 1) {
+        let candidate_buckets: Vec<Vec<PathBuf>> = if file_size > DUPLICATE_PREHASH_THRESHOLD {
+            let mut prehashes = BTreeMap::<[u8; 32], Vec<PathBuf>>::new();
+            let mut pre_inodes = std::collections::BTreeSet::new();
+            for path in paths {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("Cancelled".into());
+                }
+                match hash_file_bounded::<DUPLICATE_PREHASH_BYTES>(
+                    &path,
+                    Some(DUPLICATE_PREHASH_BYTES),
+                    cancel,
+                    &mut pre_inodes,
+                ) {
+                    Ok(Some(hash)) => prehashes.entry(hash).or_default().push(path),
+                    Ok(None) => {}
+                    Err(_) if cancel.load(Ordering::Relaxed) => return Err("Cancelled".into()),
+                    Err(_) => unreadable += 1,
+                }
             }
-            let digest = (|| -> io::Result<Option<Vec<u8>>> {
-                let mut file = fs::OpenOptions::new()
-                    .read(true)
-                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                    .open(&path)?;
-                let before = file.metadata()?;
-                if !before.is_file() || !inodes.insert((before.dev(), before.ino())) {
-                    return Ok(None);
+            prehashes
+                .into_values()
+                .filter(|bucket| bucket.len() > 1)
+                .collect()
+        } else {
+            vec![paths]
+        };
+
+        for bucket in candidate_buckets {
+            let mut hashes = BTreeMap::<[u8; 32], Vec<PathBuf>>::new();
+            let mut full_inodes = std::collections::BTreeSet::new();
+            for path in bucket {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("Cancelled".into());
                 }
-                let mut hash = Sha256::new();
-                let mut buffer = [0; 128 * 1024];
-                loop {
-                    if cancel.load(Ordering::Relaxed) {
-                        return Err(io::Error::new(io::ErrorKind::Interrupted, "Cancelled"));
-                    }
-                    let n = file.read(&mut buffer)?;
-                    if n == 0 {
-                        break;
-                    }
-                    hash.update(&buffer[..n]);
+                match hash_file_bounded::<{ 128 * 1024 }>(&path, None, cancel, &mut full_inodes) {
+                    Ok(Some(hash)) => hashes.entry(hash).or_default().push(path),
+                    Ok(None) => {}
+                    Err(_) if cancel.load(Ordering::Relaxed) => return Err("Cancelled".into()),
+                    Err(_) => unreadable += 1,
                 }
-                let after = file.metadata()?;
-                if before.len() != after.len()
-                    || before.mtime() != after.mtime()
-                    || before.mtime_nsec() != after.mtime_nsec()
-                {
-                    return Err(io::Error::other("File changed during comparison"));
-                }
-                Ok(Some(hash.finalize().to_vec()))
-            })();
-            match digest {
-                Ok(Some(hash)) => hashes.entry(hash).or_default().push(path),
-                Ok(None) => {}
-                Err(_) => unreadable += 1,
             }
+            groups.extend(hashes.into_values().filter(|paths| paths.len() > 1));
         }
-        groups.extend(hashes.into_values().filter(|paths| paths.len() > 1));
     }
     Ok(Duplicates { groups, unreadable })
 }
@@ -385,5 +522,118 @@ mod tests {
         assert_eq!(fs::read(&b).unwrap(), b"b");
         assert_eq!(fs::read(tb).unwrap(), b"occupied");
         assert!(!ta.exists());
+    }
+
+    #[test]
+    fn bulk_rename_supports_templates_and_case_transforms() {
+        let temp = tempfile::tempdir().unwrap();
+        let a = temp.path().join("my photo.png");
+        fs::write(&a, b"").unwrap();
+        let plan = rename_plan(&[a.clone()], "", "", "{title}_{counter:03}", "7").unwrap();
+        assert_eq!(plan[0].1.file_name().unwrap(), "My Photo_007.png");
+        let plan = rename_plan(&[a], "", "", "{upper}.{ext}", "").unwrap();
+        assert_eq!(plan[0].1.file_name().unwrap(), "MY PHOTO.png");
+    }
+
+    #[test]
+    fn bulk_rename_applies_find_replace_before_templates() {
+        let temp = tempfile::tempdir().unwrap();
+        let photo = temp.path().join("my_draft_photo.png");
+        let report = temp.path().join("draft report.jpeg");
+        let notes = temp.path().join("notes.txt");
+        let dotfile = temp.path().join(".bashrc");
+        let tarball = temp.path().join("archive.tar.gz");
+        for path in [&photo, &report, &notes, &dotfile, &tarball] {
+            fs::write(path, b"").unwrap();
+        }
+
+        let plan = rename_plan(
+            &[photo.clone()],
+            "draft_",
+            "final_",
+            "{title}_{counter:02}",
+            "3",
+        )
+        .unwrap();
+        assert_eq!(plan[0].1.file_name().unwrap(), "My_Final_Photo_03.png");
+
+        let plan = rename_plan(&[report.clone()], "draft ", "", "{upper}.{ext}", "").unwrap();
+        assert_eq!(plan[0].1.file_name().unwrap(), "REPORT.jpeg");
+
+        let plan = rename_plan(&[report], ".jpeg", ".jpg", "{title}.{ext}", "").unwrap();
+        assert_eq!(plan[0].1.file_name().unwrap(), "Draft Report.jpg");
+
+        let plan = rename_plan(&[notes], ".txt", "", "{title}", "").unwrap();
+        assert_eq!(plan[0].1.file_name().unwrap(), "Notes");
+
+        let plan = rename_plan(&[dotfile], "bash", "zsh", "{lower}", "").unwrap();
+        assert_eq!(plan[0].1.file_name().unwrap(), ".zshrc");
+
+        let plan = rename_plan(&[tarball], ".tar", "", "{upper}", "").unwrap();
+        assert_eq!(plan[0].1.file_name().unwrap(), "ARCHIVE.gz");
+
+        assert!(rename_plan(&[photo], "draft_", "../bad_", "{title}", "").is_err());
+    }
+
+    #[test]
+    fn duplicate_large_files_prehash_and_full_hash() {
+        let temp = tempfile::tempdir().unwrap();
+        let large_dir = temp.path().join("large");
+        fs::create_dir(&large_dir).unwrap();
+        let large_size = 70 * 1024;
+        let dup_a = large_dir.join("dup_a.bin");
+        let dup_b = large_dir.join("dup_b.bin");
+        let dup_a_link = large_dir.join("dup_a_hardlink.bin");
+        let same_head = large_dir.join("same_head.bin");
+        let diff_head = large_dir.join("diff_head.bin");
+
+        let base = vec![0xAA_u8; large_size];
+        fs::write(&dup_a, &base).unwrap();
+        fs::write(&dup_b, &base).unwrap();
+        fs::hard_link(&dup_a, &dup_a_link).unwrap();
+
+        let mut same_head_data = vec![0xAA_u8; 4096];
+        same_head_data.extend(std::iter::repeat_n(0xBB_u8, large_size - 4096));
+        fs::write(&same_head, &same_head_data).unwrap();
+
+        let mut diff_head_data = vec![0xCC_u8; 4096];
+        diff_head_data.extend(std::iter::repeat_n(0xAA_u8, large_size - 4096));
+        fs::write(&diff_head, &diff_head_data).unwrap();
+
+        let boundary_dir = temp.path().join("boundary");
+        fs::create_dir(&boundary_dir).unwrap();
+        let boundary_size = 64 * 1024;
+        let small_a = boundary_dir.join("small_a.bin");
+        let small_b = boundary_dir.join("small_b.bin");
+        let small_diff = boundary_dir.join("small_diff.bin");
+        let small_data = vec![0x11_u8; boundary_size];
+        fs::write(&small_a, &small_data).unwrap();
+        fs::write(&small_b, &small_data).unwrap();
+        let mut small_diff_data = small_data;
+        small_diff_data[60_000] = 0x22;
+        fs::write(&small_diff, &small_diff_data).unwrap();
+
+        let result = duplicates(temp.path(), &AtomicBool::new(false)).unwrap();
+        assert_eq!(result.unreadable, 0);
+        assert_eq!(result.groups.len(), 2);
+
+        let large_group = result
+            .groups
+            .iter()
+            .find(|g| g.contains(&dup_b))
+            .expect("expected 70 KiB duplicate group");
+        assert_eq!(large_group.len(), 2);
+        assert!(large_group.contains(&dup_a) ^ large_group.contains(&dup_a_link));
+        assert!(!large_group.contains(&same_head));
+        assert!(!large_group.contains(&diff_head));
+
+        let small_group = result
+            .groups
+            .iter()
+            .find(|g| g.contains(&small_a))
+            .expect("expected 64 KiB boundary duplicate group");
+        assert_eq!(small_group.len(), 2);
+        assert!(small_group.contains(&small_b));
+        assert!(!small_group.contains(&small_diff));
     }
 }

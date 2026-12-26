@@ -11,7 +11,11 @@ pub struct SpringPhysics {
 
 impl SpringPhysics {
     pub const fn new(stiffness: f32, damping: f32, mass: f32) -> Self {
-        Self { stiffness, damping, mass }
+        Self {
+            stiffness,
+            damping,
+            mass,
+        }
     }
 
     /// Evaluates the closed-form damped spring equation at time `t` (in seconds).
@@ -30,7 +34,8 @@ impl SpringPhysics {
             let envelope = (-zeta * w0 * t).exp();
             let cos_term = (wd * t).cos();
             let sin_term = (wd * t).sin();
-            let displacement = envelope * (delta * cos_term + ((zeta * w0 * delta) / wd) * sin_term);
+            let displacement =
+                envelope * (delta * cos_term + ((zeta * w0 * delta) / wd) * sin_term);
             to + displacement
         } else if (zeta - 1.0).abs() < 1e-4 {
             // Critically damped
@@ -62,3 +67,25 @@ impl SpringPhysics {
 /// Silky fluid spring for popovers and layout morphing (matching macOS & Framer Motion):
 /// stiffness: 260, damping: 26, mass: 0.95
 pub const SPRING_SILKY: SpringPhysics = SpringPhysics::new(260.0, 26.0, 0.95);
+
+pub(super) fn sidebar_hover_pill(
+    id: &'static str,
+    hover_y: f32,
+    theme: &crate::theme::ThemeColors,
+) -> gpui::SpringAnimationElement<gpui::Stateful<gpui::Div>> {
+    use gpui::{AnimationExt, InteractiveElement, Styled, div, px};
+
+    div()
+        .id(id)
+        .absolute()
+        .left_0()
+        .right_0()
+        .h(px(crate::theme::SIDEBAR_ROW_HEIGHT))
+        .rounded(px(6.))
+        .bg(theme.sidebar_hover)
+        .with_spring(
+            id,
+            gpui::SpringAnimation::new(gpui::SpringConfig::new(420.0, 32.0, 0.55)).to(hover_y),
+            |pill, y| pill.top(px(y)),
+        )
+}
