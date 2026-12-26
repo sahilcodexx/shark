@@ -86,7 +86,7 @@ impl SharkApp {
             window_bounds: Some(bounds),
             window_min_size: Some(size(px(320.), px(240.))),
             window_background: if is_frosted {
-                WindowBackgroundAppearance::Transparent
+                WindowBackgroundAppearance::Blurred
             } else {
                 WindowBackgroundAppearance::Opaque
             },

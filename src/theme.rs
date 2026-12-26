@@ -70,13 +70,13 @@ impl ThemeColors {
         if is_frosted {
             Self {
                 is_dark: false,
-                canvas: gpui::rgba(0xf2f2f4c8).into(), // ~78% neutral frosted mist
+                canvas: gpui::rgba(0xfafafce6).into(), // Clean blurred milky frosted canvas
                 pane: gpui::rgba(0xffffff00).into(),
-                card: gpui::rgba(0xfffffff5).into(),
+                card: gpui::rgba(0xfffffff8).into(),
                 card_border: gpui::rgba(0x00000014).into(),
-                card_hover: gpui::rgba(0x0000000b).into(),
-                sidebar: gpui::rgba(0xfbfbfcEB).into(), // Crisp soft white floating sidebar
-                sidebar_border: gpui::rgba(0x00000018).into(),
+                card_hover: gpui::rgba(0x00000009).into(),
+                sidebar: gpui::rgba(0xf2f2f6a0).into(), // Translucent frosted sidebar over blurred wallpaper
+                sidebar_border: gpui::rgba(0x00000014).into(),
                 topbar: gpui::rgba(0xf6f6f800).into(),
                 topbar_border: gpui::rgba(0x00000012).into(),
                 text_primary: rgb(0x18181b).into(), // shadcn zinc-900
@@ -131,13 +131,13 @@ impl ThemeColors {
         if is_frosted {
             Self {
                 is_dark: true,
-                canvas: gpui::rgba(0x141620cc).into(), // ~80% translucent smoky obsidian glass
+                canvas: gpui::rgba(0x16161ae0).into(), // Crisp dark frosted obsidian canvas
                 pane: gpui::rgba(0x1c1c2200).into(),
-                card: gpui::rgba(0x1e212deb).into(),
-                card_border: gpui::rgba(0xffffff22).into(),
-                card_hover: gpui::rgba(0xffffff14).into(),
-                sidebar: gpui::rgba(0x20212bc9).into(),
-                sidebar_border: gpui::rgba(0xffffff1c).into(),
+                card: gpui::rgba(0x1e212df2).into(),
+                card_border: gpui::rgba(0xffffff20).into(),
+                card_hover: gpui::rgba(0xffffff12).into(),
+                sidebar: gpui::rgba(0x1e1e26aa).into(), // Translucent frosted dark sidebar
+                sidebar_border: gpui::rgba(0xffffff1a).into(),
                 topbar: gpui::rgba(0x22222a00).into(),
                 topbar_border: gpui::rgba(0xffffff18).into(),
                 text_primary: rgb(0xfafafa).into(), // shadcn zinc-50
