@@ -1,8 +1,8 @@
 //! Appearance tokens and styling utilities for Shark GPUI file manager.
 
 use gpui::{
-    div, px, rgb, svg, AnimationExt, BoxShadow, Div, ElementId, FontWeight, Hsla, Role, Stateful, Svg, Window,
-    prelude::*,
+    AnimationExt, BoxShadow, Div, ElementId, FontWeight, Hsla, Role, Stateful, Svg, Window, div,
+    prelude::*, px, rgb, svg,
 };
 use serde::{Deserialize, Serialize};
 
@@ -23,8 +23,8 @@ pub const BUTTON_HEIGHT: f32 = 32.;
 
 pub const RADIUS_PANEL: f32 = 14.;
 pub const RADIUS_SIDEBAR: f32 = 14.;
-pub const SIDEBAR_PANEL_WIDTH: f32 = 206.;
-pub const SIDEBAR_ROW_HEIGHT: f32 = 26.;
+pub const SIDEBAR_PANEL_WIDTH: f32 = 220.;
+pub const SIDEBAR_ROW_HEIGHT: f32 = 28.;
 pub const PANEL_MARGIN: f32 = 8.;
 pub const PANEL_GAP: f32 = 12.;
 
@@ -70,58 +70,59 @@ impl ThemeColors {
         if is_frosted {
             Self {
                 is_dark: false,
-                canvas: gpui::rgba(0xf4f5f8c0).into(), // ~75% translucent frosted mist
+                canvas: gpui::rgba(0xf2f2f4c8).into(), // ~78% neutral frosted mist
                 pane: gpui::rgba(0xffffff00).into(),
-                card: gpui::rgba(0xffffffea).into(),
-                card_border: gpui::rgba(0x0000001e).into(),
-                card_hover: gpui::rgba(0x00000010).into(),
-                sidebar: gpui::rgba(0xedeff499).into(), // ~60% translucent floating sidebar
-                sidebar_border: gpui::rgba(0x00000018).into(),
+                card: gpui::rgba(0xfffffff5).into(),
+                card_border: gpui::rgba(0x00000014).into(),
+                card_hover: gpui::rgba(0x0000000b).into(),
+                sidebar: gpui::rgba(0xfbfbfcEB).into(), // Crisp soft white floating sidebar
+                sidebar_border: gpui::rgba(0x00000012).into(),
                 topbar: gpui::rgba(0xf6f6f800).into(),
-                topbar_border: gpui::rgba(0x00000015).into(),
-                text_primary: rgb(0x1d1d1f).into(),
-                text_muted: rgb(0x5c5c62).into(),
-                text_faint: rgb(0x8e8e93).into(),
-                accent: rgb(0x007aff).into(),
-                selection: gpui::rgba(0x007aff28).into(),
-                button_fill: gpui::rgba(0xffffffc8).into(),
-                button_border: gpui::rgba(0x00000018).into(),
-                button_hover: gpui::rgba(0x00000010).into(),
-                search_fill: gpui::rgba(0x00000010).into(),
-                search_border: gpui::rgba(0x00000016).into(),
-                sidebar_hover: gpui::rgba(0x00000012).into(),
-                sidebar_selected: gpui::rgba(0x007aff24).into(),
-                surface_border: gpui::rgba(0x00000016).into(),
-                shadow_soft: gpui::rgba(0x00000014).into(),
-                shadow_panel: gpui::rgba(0x00000024).into(),
+                topbar_border: gpui::rgba(0x00000012).into(),
+                text_primary: rgb(0x18181b).into(), // shadcn zinc-900
+                text_muted: rgb(0x52525b).into(),   // shadcn zinc-600
+                text_faint: rgb(0x71717a).into(),   // shadcn zinc-500
+                accent: rgb(0x3f3f46).into(),       // shadcn zinc-700
+                selection: gpui::rgba(0x00000018).into(),
+                // Solid/near-opaque surfaces so hover/active states never disappear into canvas
+                button_fill: gpui::rgba(0xfffffffa).into(),
+                button_border: rgb(0xe4e4e7).into(), // shadcn zinc-200
+                button_hover: rgb(0xf4f4f5).into(),  // shadcn zinc-100 (opaque!)
+                search_fill: gpui::rgba(0xfffffff2).into(),
+                search_border: rgb(0xe4e4e7).into(),
+                sidebar_hover: rgb(0xf1f1f3).into(),
+                sidebar_selected: rgb(0xe4e4e7).into(), // shadcn zinc-200 (opaque!)
+                surface_border: rgb(0xe4e4e7).into(),
+                shadow_soft: gpui::rgba(0x0000000d).into(),
+                shadow_panel: gpui::rgba(0x0000001a).into(),
             }
         } else {
             Self {
                 is_dark: false,
-                canvas: rgb(0xf2f2f5).into(),
-                pane: rgb(0xffffff).into(), // Pure crisp white for main file browser
+                canvas: rgb(0xf4f4f5).into(), // shadcn zinc-100
+                pane: rgb(0xffffff).into(),
                 card: rgb(0xffffff).into(),
-                card_border: rgb(0xe5e5ea).into(),
-                card_hover: rgb(0xf3f4f6).into(),
-                sidebar: rgb(0xf0f0f3).into(), // macOS light gray floating sidebar
-                sidebar_border: rgb(0xdcdce2).into(),
-                topbar: rgb(0xf6f6f8).into(),
-                topbar_border: rgb(0xe5e5ea).into(),
-                text_primary: rgb(0x1d1d1f).into(),
-                text_muted: rgb(0x5c5c62).into(),
-                text_faint: rgb(0x8e8e93).into(),
-                accent: rgb(0x007aff).into(), // Apple system blue
-                selection: gpui::rgba(0x007aff20).into(),
+                card_border: rgb(0xe4e4e7).into(),
+                card_hover: rgb(0xf4f4f5).into(),
+                sidebar: rgb(0xfafafa).into(), // shadcn zinc-50
+                sidebar_border: rgb(0xe4e4e7).into(),
+                topbar: rgb(0xfafafa).into(),
+                topbar_border: rgb(0xe4e4e7).into(),
+                text_primary: rgb(0x18181b).into(),
+                text_muted: rgb(0x52525b).into(),
+                text_faint: rgb(0x71717a).into(),
+                accent: rgb(0x3f3f46).into(),
+                selection: rgb(0xe4e4e7).into(),
                 button_fill: rgb(0xffffff).into(),
-                button_border: rgb(0xdcdce2).into(),
-                button_hover: rgb(0xf0f0f4).into(),
-                search_fill: rgb(0xe8e8ed).into(),
-                search_border: rgb(0xd8d8de).into(),
-                sidebar_hover: rgb(0xe9e9ef).into(),
-                sidebar_selected: rgb(0xdcdce2).into(),
-                surface_border: rgb(0xe2e2e8).into(),
-                shadow_soft: gpui::rgba(0x00000014).into(),
-                shadow_panel: gpui::rgba(0x00000024).into(),
+                button_border: rgb(0xe4e4e7).into(),
+                button_hover: rgb(0xf4f4f5).into(),
+                search_fill: rgb(0xffffff).into(),
+                search_border: rgb(0xe4e4e7).into(),
+                sidebar_hover: rgb(0xf0f0f2).into(),
+                sidebar_selected: rgb(0xe4e4e7).into(),
+                surface_border: rgb(0xe4e4e7).into(),
+                shadow_soft: gpui::rgba(0x0000000d).into(),
+                shadow_panel: gpui::rgba(0x0000001a).into(),
             }
         }
     }
@@ -134,23 +135,24 @@ impl ThemeColors {
                 pane: gpui::rgba(0x1c1c2200).into(),
                 card: gpui::rgba(0x1e212deb).into(),
                 card_border: gpui::rgba(0xffffff22).into(),
-                card_hover: gpui::rgba(0xffffff15).into(),
-                sidebar: gpui::rgba(0x20212bc9).into(), // Tinted glass stays distinct from the dark canvas
+                card_hover: gpui::rgba(0xffffff14).into(),
+                sidebar: gpui::rgba(0x20212bc9).into(),
                 sidebar_border: gpui::rgba(0xffffff25).into(),
                 topbar: gpui::rgba(0x22222a00).into(),
                 topbar_border: gpui::rgba(0xffffff18).into(),
-                text_primary: rgb(0xf5f5f7).into(),
-                text_muted: rgb(0xa1a1a6).into(),
-                text_faint: rgb(0x6e6e73).into(),
-                accent: rgb(0x0a84ff).into(),
-                selection: gpui::rgba(0x0a84ff35).into(),
-                button_fill: gpui::rgba(0x262a39b8).into(),
-                button_border: gpui::rgba(0xffffff20).into(),
-                button_hover: gpui::rgba(0xffffff18).into(),
-                search_fill: gpui::rgba(0xffffff14).into(),
-                search_border: gpui::rgba(0xffffff1a).into(),
-                sidebar_hover: gpui::rgba(0xffffff15).into(),
-                sidebar_selected: gpui::rgba(0x0a84ff30).into(),
+                text_primary: rgb(0xfafafa).into(), // shadcn zinc-50
+                text_muted: rgb(0xa1a1aa).into(),   // shadcn zinc-400
+                text_faint: rgb(0x71717a).into(),   // shadcn zinc-500
+                accent: rgb(0xd4d4d8).into(),       // shadcn zinc-300
+                selection: gpui::rgba(0xffffff1c).into(),
+                // Solid/near-opaque dark zinc surfaces so hover/active never disappear
+                button_fill: gpui::rgba(0x27272af0).into(), // zinc-800
+                button_border: gpui::rgba(0xffffff1f).into(),
+                button_hover: rgb(0x36363c).into(), // opaque lighter step
+                search_fill: gpui::rgba(0x202024ec).into(),
+                search_border: gpui::rgba(0xffffff1c).into(),
+                sidebar_hover: gpui::rgba(0xffffff12).into(),
+                sidebar_selected: rgb(0x3f3f46).into(), // zinc-700 (opaque!)
                 surface_border: gpui::rgba(0xffffff1a).into(),
                 shadow_soft: gpui::rgba(0x00000055).into(),
                 shadow_panel: gpui::rgba(0x00000066).into(),
@@ -159,27 +161,27 @@ impl ThemeColors {
             Self {
                 is_dark: true,
                 canvas: rgb(0x141418).into(),
-                pane: rgb(0x1c1c22).into(), // Solid rich dark background
+                pane: rgb(0x1c1c22).into(),
                 card: rgb(0x24242c).into(),
                 card_border: rgb(0x31313c).into(),
                 card_hover: rgb(0x2a2a34).into(),
-                sidebar: rgb(0x22232a).into(), // Solid dark sidebar
+                sidebar: rgb(0x22232a).into(),
                 sidebar_border: rgb(0x282832).into(),
                 topbar: rgb(0x22222a).into(),
                 topbar_border: rgb(0x2e2e3a).into(),
-                text_primary: rgb(0xf5f5f7).into(),
-                text_muted: rgb(0xa1a1a6).into(),
-                text_faint: rgb(0x6e6e73).into(),
-                accent: rgb(0x0a84ff).into(),
-                selection: gpui::rgba(0x0a84ff35).into(),
-                button_fill: rgb(0x282832).into(),
-                button_border: rgb(0x383844).into(),
-                button_hover: rgb(0x32323e).into(),
-                search_fill: rgb(0x282832).into(),
-                search_border: rgb(0x383844).into(),
-                sidebar_hover: rgb(0x23232c).into(),
-                sidebar_selected: rgb(0x2e2e38).into(),
-                surface_border: rgb(0x33333d).into(),
+                text_primary: rgb(0xfafafa).into(),
+                text_muted: rgb(0xa1a1aa).into(),
+                text_faint: rgb(0x71717a).into(),
+                accent: rgb(0xd4d4d8).into(),
+                selection: rgb(0x3f3f46).into(),
+                button_fill: rgb(0x27272a).into(),
+                button_border: rgb(0x3f3f46).into(),
+                button_hover: rgb(0x36363c).into(),
+                search_fill: rgb(0x27272a).into(),
+                search_border: rgb(0x3f3f46).into(),
+                sidebar_hover: rgb(0x2e2e34).into(),
+                sidebar_selected: rgb(0x3f3f46).into(),
+                surface_border: rgb(0x3f3f46).into(),
                 shadow_soft: gpui::rgba(0x00000055).into(),
                 shadow_panel: gpui::rgba(0x00000066).into(),
             }
@@ -187,11 +189,25 @@ impl ThemeColors {
     }
 
     pub fn with_high_contrast(mut self) -> Self {
-        let ink=if self.is_dark {gpui::white()}else{gpui::black()};
-        let surface=if self.is_dark {gpui::rgb(0x101114).into()}else{gpui::white()};
-        self.text_primary=ink;self.text_muted=ink;self.text_faint=ink;
-        self.card=surface;self.sidebar=surface;self.canvas=surface;
-        self.search_border=ink;self.button_border=ink;self.sidebar_border=ink;
+        let ink = if self.is_dark {
+            gpui::white()
+        } else {
+            gpui::black()
+        };
+        let surface = if self.is_dark {
+            gpui::rgb(0x101114).into()
+        } else {
+            gpui::white()
+        };
+        self.text_primary = ink;
+        self.text_muted = ink;
+        self.text_faint = ink;
+        self.card = surface;
+        self.sidebar = surface;
+        self.canvas = surface;
+        self.search_border = ink;
+        self.button_border = ink;
+        self.sidebar_border = ink;
         self
     }
 
@@ -225,11 +241,30 @@ pub fn floating_panel_shadows(theme: &ThemeColors) -> Vec<BoxShadow> {
     ]
 }
 
+/// A lighter contact shadow keeps the floating sidebar separated without the
+/// heavier depth used for dialogs and popovers.
+pub fn sidebar_shadows(theme: &ThemeColors) -> Vec<BoxShadow> {
+    if theme.is_dark {
+        floating_panel_shadows(theme)
+    } else {
+        vec![
+            BoxShadow::new(px(0.), px(1.), gpui::rgba(0x00000008).into())
+                .blur_radius(px(3.))
+                .spread_radius(px(0.)),
+            BoxShadow::new(px(0.), px(8.), gpui::rgba(0x00000012).into())
+                .blur_radius(px(20.))
+                .spread_radius(px(0.)),
+        ]
+    }
+}
+
 /// Smaller contact shadow for toolbar controls and search fields.
 pub fn control_shadow(theme: &ThemeColors) -> Vec<BoxShadow> {
-    vec![BoxShadow::new(px(0.), px(1.), theme.shadow_soft)
-        .blur_radius(px(2.))
-        .spread_radius(px(0.))]
+    vec![
+        BoxShadow::new(px(0.), px(1.), theme.shadow_soft)
+            .blur_radius(px(2.))
+            .spread_radius(px(0.)),
+    ]
 }
 
 /// Rich macOS popover drop shadow with ambient depth and sharp contact layer.
@@ -291,7 +326,7 @@ pub fn glass_border_highlight() -> Hsla {
 }
 
 pub fn glass_selection() -> Hsla {
-    gpui::rgba(0x0a84ff35).into()
+    gpui::rgba(0xffffff1d).into()
 }
 
 pub fn mac_close() -> Hsla {
@@ -391,11 +426,11 @@ pub fn toggle_switch(
 }
 
 pub fn accent() -> Hsla {
-    rgb(0x38bdf8).into()
+    rgb(0xb1b8c2).into()
 }
 
 pub fn accent_hover() -> Hsla {
-    rgb(0x0284c7).into()
+    rgb(0xd0d5dc).into()
 }
 
 pub fn on_accent() -> Hsla {
@@ -403,7 +438,7 @@ pub fn on_accent() -> Hsla {
 }
 
 pub fn selection_fill() -> Hsla {
-    gpui::hsla(204. / 360., 0.9, 0.45, 0.35)
+    gpui::rgba(0x68717f24).into()
 }
 
 pub fn hover_fill() -> Hsla {
@@ -456,11 +491,7 @@ pub enum ButtonLook {
     Disabled,
 }
 
-pub fn theme_chip(
-    id: impl Into<ElementId>,
-    selected: bool,
-    theme: &ThemeColors,
-) -> Stateful<Div> {
+pub fn theme_chip(id: impl Into<ElementId>, selected: bool, theme: &ThemeColors) -> Stateful<Div> {
     div()
         .id(id)
         .role(Role::Button)
@@ -473,7 +504,11 @@ pub fn theme_chip(
         .justify_center()
         .gap_1()
         .text_size(px(12.))
-        .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+        .font_weight(if selected {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::NORMAL
+        })
         .cursor_pointer()
         .map(|d| {
             if selected {
@@ -487,68 +522,38 @@ pub fn theme_chip(
                     .border_1()
                     .border_color(gpui::rgba(0xffffff14))
                     .text_color(theme.text_primary)
-                    .hover(|s| s.bg(gpui::rgba(0xffffff1e)).border_color(gpui::rgba(0xffffff26)))
+                    .hover(|s| {
+                        s.bg(gpui::rgba(0xffffff1e))
+                            .border_color(gpui::rgba(0xffffff26))
+                    })
                     .active(|s| s.bg(gpui::rgba(0xffffff28)))
             } else {
-                d.bg(gpui::rgba(0x00000008))
+                d.bg(gpui::rgba(0x00000006))
                     .border_1()
-                    .border_color(gpui::rgba(0x0000000e))
+                    .border_color(gpui::rgba(0x0000000c))
                     .text_color(theme.text_primary)
-                    .hover(|s| s.bg(gpui::rgba(0x00000012)).border_color(gpui::rgba(0x00000018)))
-                    .active(|s| s.bg(gpui::rgba(0x0000001a)))
+                    .hover(|s| {
+                        s.bg(gpui::rgba(0x0000000c))
+                            .border_color(gpui::rgba(0x00000014))
+                    })
+                    .active(|s| s.bg(gpui::rgba(0x00000013)))
             }
         })
 }
 
-pub fn macos_segmented_track(id: impl Into<ElementId>, theme: &ThemeColors) -> Stateful<Div> {
-    div()
-        .id(id)
-        .h(px(28.))
-        .w_full()
-        .p(px(2.))
-        .rounded_full()
-        .bg(if theme.is_dark { gpui::rgba(0xffffff0e) } else { gpui::rgba(0x00000008) })
-        .border_1()
-        .border_color(if theme.is_dark { gpui::rgba(0xffffff12) } else { gpui::rgba(0x0000000e) })
-        .flex()
-        .items_center()
-        .gap(px(2.))
-}
-
-pub fn macos_segmented_item(
+pub fn theme_button(
     id: impl Into<ElementId>,
-    selected: bool,
+    look: ButtonLook,
     theme: &ThemeColors,
 ) -> Stateful<Div> {
     div()
         .id(id)
         .role(Role::Button)
-        .flex_1()
-        .h_full()
-        .rounded_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(px(11.5))
-        .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
-        .cursor_pointer()
-        .map(|d| {
-            if selected {
-                d.bg(theme.accent)
-                    .text_color(gpui::white())
-                    .shadow(control_shadow(theme))
-            } else {
-                d.text_color(theme.text_muted)
-                    .hover(|s| s.bg(if theme.is_dark { gpui::rgba(0xffffff12) } else { gpui::rgba(0x0000000a) }).text_color(theme.text_primary))
-            }
+        .when(look != ButtonLook::Disabled, |d| {
+            d.focusable()
+                .tab_stop(true)
+                .focus_visible(|style| style.border_2().border_color(theme.accent))
         })
-}
-
-pub fn theme_button(id: impl Into<ElementId>, look: ButtonLook, theme: &ThemeColors) -> Stateful<Div> {
-    div()
-        .id(id)
-        .role(Role::Button)
-        .when(look != ButtonLook::Disabled, |d| d.focusable().tab_stop(true).focus_visible(|style| style.border_2().border_color(theme.accent)))
         .h(px(BUTTON_HEIGHT))
         .px(px(if look == ButtonLook::Ghost { 10. } else { 14. }))
         .flex_shrink_0()
@@ -558,21 +563,25 @@ pub fn theme_button(id: impl Into<ElementId>, look: ButtonLook, theme: &ThemeCol
         .justify_center()
         .gap_1()
         .text_size(px(TEXT_SMALL))
-        .font_weight(if look == ButtonLook::Primary { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+        .font_weight(if look == ButtonLook::Primary {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::NORMAL
+        })
         .when(look != ButtonLook::Disabled, |d| d.cursor_pointer())
         .map(|d| match look {
             ButtonLook::Ghost => d
                 .text_color(theme.text_muted)
                 .hover(|s| s.bg(theme.button_hover).text_color(theme.text_primary))
-                .active(|s| s.bg(theme.selection)),
+                .active(|s| s.bg(theme.sidebar_selected).text_color(theme.text_primary)),
             ButtonLook::Secondary => d
                 .bg(theme.button_fill)
                 .border_1()
                 .border_color(theme.button_border)
                 .text_color(theme.text_primary)
                 .shadow(control_shadow(theme))
-                .hover(|s| s.bg(theme.button_hover))
-                .active(|s| s.bg(theme.sidebar_selected)),
+                .hover(|s| s.bg(theme.button_hover).text_color(theme.text_primary))
+                .active(|s| s.bg(theme.sidebar_selected).text_color(theme.text_primary)),
             ButtonLook::Primary => d
                 .bg(theme.accent)
                 .text_color(gpui::white())
@@ -589,53 +598,12 @@ pub fn theme_button(id: impl Into<ElementId>, look: ButtonLook, theme: &ThemeCol
         })
 }
 
-pub fn button(id: impl Into<ElementId>, look: ButtonLook) -> Stateful<Div> {
-    div()
-        .id(id)
-        .role(Role::Button)
-        .h(px(BUTTON_HEIGHT))
-        .px(px(if look == ButtonLook::Ghost { 8. } else { 12. }))
-        .flex_shrink_0()
-        .rounded_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .gap_1()
-        .text_size(px(TEXT_SMALL))
-        .font_weight(if look == ButtonLook::Primary { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
-        .when(look != ButtonLook::Disabled, |d| d.cursor_pointer())
-        .map(|d| match look {
-            ButtonLook::Ghost => d
-                .text_color(text_muted())
-                .hover(|s| s.bg(hover_fill()).text_color(text_primary()))
-                .active(|s| s.bg(selection_fill())),
-            ButtonLook::Secondary => d
-                .bg(card_fill())
-                .border_1()
-                .border_color(border_color())
-                .text_color(text_primary())
-                .hover(|s| s.bg(hover_fill()))
-                .active(|s| s.bg(selection_fill())),
-            ButtonLook::Primary => d
-                .bg(accent())
-                .text_color(gpui::black())
-                .hover(|s| s.opacity(0.9))
-                .active(|s| s.opacity(0.8)),
-            ButtonLook::Destructive => d
-                .bg(danger())
-                .text_color(on_accent())
-                .hover(|s| s.opacity(0.9)),
-            ButtonLook::Disabled => d
-                .bg(content(0.05))
-                .text_color(content(0.25)),
-        })
-}
-
 pub fn icon_button(
     id: impl Into<ElementId>,
     name: &'static str,
     active: bool,
     enabled: bool,
+    theme: &ThemeColors,
 ) -> Stateful<Div> {
     let base = div()
         .id(id)
@@ -649,21 +617,31 @@ pub fn icon_button(
 
     if !enabled {
         return base
-            .text_color(text_faint())
-            .child(icon(name, 16.).text_color(text_faint()));
+            .text_color(theme.text_faint)
+            .child(icon(name, 16.).text_color(theme.text_faint));
     }
 
-    let ink = if active { accent() } else { text_muted() };
+    let ink = if active {
+        theme.text_primary
+    } else {
+        theme.text_muted
+    };
 
-    base
-        .aria_label(name.replace('-', " "))
+    base.aria_label(name.replace('-', " "))
         .focusable()
         .tab_stop(true)
-        .focus_visible(|style| style.border_2().border_color(accent()))
+        .focus_visible(|style| style.border_2().border_color(theme.accent))
         .cursor_pointer()
-        .when(active, |d| d.bg(selection_fill()))
-        .hover(|s| s.bg(hover_fill()).text_color(text_primary()))
-        .active(|s| s.bg(selection_fill()))
+        .bg(if active {
+            theme.sidebar_selected
+        } else {
+            theme.button_fill
+        })
+        .border_1()
+        .border_color(theme.button_border)
+        .shadow(control_shadow(theme))
+        .hover(|s| s.bg(theme.button_hover).text_color(theme.text_primary))
+        .active(|s| s.bg(theme.sidebar_selected).text_color(theme.text_primary))
         .child(icon(name, 16.).text_color(ink))
 }
 
@@ -726,18 +704,21 @@ pub fn macos_joint_button(
             .child(icon(name, 16.).text_color(theme.text_muted.opacity(0.45)));
     }
 
-    base
-        .cursor_pointer()
+    base.cursor_pointer()
         .when(active, |d| {
-            d.bg(if theme.is_dark { gpui::rgba(0xffffff2b) } else { rgb(0xffffff) })
+            d.bg(theme.sidebar_selected)
                 .border_1()
-                .border_color(if theme.is_dark { gpui::rgba(0xffffff30) } else { rgb(0xd0d0d8) })
-                .shadow(control_shadow(theme))
+                .border_color(theme.button_border)
         })
         .when(!active, |d| {
             d.hover(|s| s.bg(theme.button_hover).text_color(theme.text_primary))
+                .active(|s| s.bg(theme.sidebar_selected).text_color(theme.text_primary))
         })
-        .child(icon(name, 16.).text_color(if active { theme.text_primary } else { theme.text_muted }))
+        .child(icon(name, 16.).text_color(if active {
+            theme.text_primary
+        } else {
+            theme.text_muted
+        }))
 }
 
 /// macOS-style segmented container for grouped buttons (e.g. < | > navigation, view switchers)
@@ -780,20 +761,14 @@ pub fn glass_segment_button(
             .child(icon(name, 13.).text_color(text_faint()));
     }
 
-    base
-        .cursor_pointer()
+    base.cursor_pointer()
         .when(active, |d| {
             d.bg(gpui::rgba(0xffffff2b))
                 .border_1()
                 .border_color(gpui::rgba(0xffffff3d))
         })
-        .when(!active, |d| {
-            d.hover(|s| s.bg(gpui::rgba(0xffffff18)))
-        })
-        .child(
-            icon(name, 13.)
-                .text_color(if active { text_primary() } else { text_muted() }),
-        )
+        .when(!active, |d| d.hover(|s| s.bg(gpui::rgba(0xffffff18))))
+        .child(icon(name, 13.).text_color(if active { text_primary() } else { text_muted() }))
 }
 
 /// macOS-style frosted glass icon button
@@ -825,15 +800,12 @@ pub fn glass_icon_button(
 
     let ink = if active { accent() } else { text_muted() };
 
-    base
-        .cursor_pointer()
+    base.cursor_pointer()
         .map(|d| {
             if active {
-                d.bg(glass_selection())
-                    .border_color(accent().opacity(0.6))
+                d.bg(glass_selection()).border_color(accent().opacity(0.6))
             } else {
-                d.bg(glass_button_fill())
-                    .border_color(glass_border())
+                d.bg(glass_button_fill()).border_color(glass_border())
             }
         })
         .hover(|s| {
@@ -846,12 +818,66 @@ pub fn glass_icon_button(
 }
 
 /// Shared command row for Tools, toolbar and file menus.
-pub fn menu_item(id: impl Into<ElementId>, label: impl Into<gpui::SharedString>, glyph: &'static str, shortcut: Option<String>, enabled: bool, theme: &ThemeColors) -> Stateful<Div> {
-    theme_button(id, if enabled {ButtonLook::Ghost} else {ButtonLook::Disabled}, theme)
-        .w_full().h(px(32.)).px_2().gap_2().rounded(px(6.)).justify_start()
-        .text_size(px(TEXT_BODY)).text_color(if enabled {theme.text_primary}else{theme.text_faint})
-        .child(icon(glyph,14.).flex_shrink_0().text_color(theme.text_muted))
-        .child(div().flex_1().min_w_0().child(label.into()))
-        .when_some(shortcut, |row, key| row.child(div().flex_shrink_0().text_size(px(11.)).text_color(theme.text_muted)
-            .child(key.split('-').map(|part|match part {"ctrl"=>"Ctrl".into(),"alt"=>"Alt".into(),"shift"=>"Shift".into(),"delete"=>"Del".into(),"left"=>"←".into(),"right"=>"→".into(),"up"=>"↑".into(),other=>other.to_uppercase()}).collect::<Vec<String>>().join("+"))))
+pub fn menu_item(
+    id: impl Into<ElementId>,
+    label: impl Into<gpui::SharedString>,
+    glyph: &'static str,
+    shortcut: Option<String>,
+    enabled: bool,
+    theme: &ThemeColors,
+) -> Stateful<Div> {
+    theme_button(
+        id,
+        if enabled {
+            ButtonLook::Ghost
+        } else {
+            ButtonLook::Disabled
+        },
+        theme,
+    )
+    .w_full()
+    .h(px(32.))
+    .px_2()
+    .gap_2()
+    .rounded(px(6.))
+    .justify_start()
+    .text_size(px(TEXT_BODY))
+    .text_color(if enabled {
+        theme.text_primary
+    } else {
+        theme.text_faint
+    })
+    .child(
+        div()
+            .w(px(14.))
+            .h(px(14.))
+            .flex_shrink_0()
+            .when(!glyph.is_empty(), |slot| {
+                slot.child(icon(glyph, 14.).text_color(theme.text_muted))
+            }),
+    )
+    .child(div().flex_1().min_w_0().child(label.into()))
+    .when_some(shortcut, |row, key| {
+        row.child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(11.))
+                .text_color(theme.text_muted)
+                .child(
+                    key.split('-')
+                        .map(|part| match part {
+                            "ctrl" => "Ctrl".into(),
+                            "alt" => "Alt".into(),
+                            "shift" => "Shift".into(),
+                            "delete" => "Del".into(),
+                            "left" => "←".into(),
+                            "right" => "→".into(),
+                            "up" => "↑".into(),
+                            other => other.to_uppercase(),
+                        })
+                        .collect::<Vec<String>>()
+                        .join("+"),
+                ),
+        )
+    })
 }

@@ -59,10 +59,27 @@ impl MainWindow {
     }
 
     pub(super) fn open_new_window(&self, path: PathBuf, cx: &mut Context<Self>) {
-        let cfg = crate::config::Config::load();
+        let (cfg, warning) = crate::config::Config::load_with_warning();
         cx.defer(move |app| {
-            crate::app::SharkApp::open_browser_window(app, path, None, Vec::new(), cfg, None);
+            crate::app::SharkApp::open_browser_window(app, path, None, Vec::new(), cfg, warning);
         });
+    }
+
+    pub(super) fn report_external_action(
+        &mut self,
+        result: Result<(), String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.status_message = result.err();
+        cx.notify();
+    }
+
+    pub(super) fn open_path_with_status(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.report_external_action(operations::open_path(path), cx);
+    }
+
+    pub(super) fn open_terminal_with_status(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.report_external_action(operations::open_in_terminal(path), cx);
     }
 
     pub(super) fn duplicate_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -70,7 +87,6 @@ impl MainWindow {
         if paths.is_empty() || self.in_trash() {
             return;
         }
-        let cancel = Arc::new(AtomicBool::new(false));
         let plans: Vec<jobs::Transfer> = paths
             .into_iter()
             .filter_map(|source| {
@@ -97,8 +113,8 @@ impl MainWindow {
                 jobs::run_pausable(
                     vec![plan],
                     false,
-                    Arc::new(AtomicBool::new(false)),
-                    cancel.clone(),
+                    job_cancel,
+                    &AtomicBool::new(false),
                     |event| {
                         if let jobs::Event::Done { errors, .. } = event
                             && !errors.is_empty()
@@ -217,6 +233,336 @@ impl MainWindow {
         out
     }
 
+    pub(super) fn render_context_menu(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (path, position) = self.context_menu.as_ref()?;
+        let entry = self.entries.get(
+            *self
+                .filtered_indices
+                .iter()
+                .find(|&&i| self.entries[i].path == *path)?,
+        )?;
+        let theme = self.active_theme;
+        let width = px(264.);
+        let viewport = window.viewport_size();
+        let item = |id, label, symbol| {
+            let command = match label {
+                "Copy" => Some("Copy"),
+                "Cut" => Some("Cut"),
+                "Paste" => Some("Paste"),
+                "Rename" => Some("Rename"),
+                "Properties" => Some("Properties"),
+                "Move to Trash" => Some("Trash"),
+                "Delete Permanently…" => Some("Delete permanently"),
+                "Open in New Tab" => Some("New tab"),
+                _ => None,
+            };
+            let key = command.and_then(|name| {
+                comfort::SHORTCUTS
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, default)| {
+                        self.comfort
+                            .shortcuts
+                            .get(name)
+                            .map(String::as_str)
+                            .unwrap_or(default)
+                            .to_owned()
+                    })
+            });
+            theme::menu_item(id, label, symbol, key, true, &theme)
+        };
+        let open_path = path.clone();
+        let info_path = path.clone();
+        let copy_path = path.clone();
+        let copy_name = entry.name.clone();
+        let rename_path = path.clone();
+        let terminal_path = path.clone();
+        let chooser_path = path.clone();
+        let can_open_with = !entry.is_directory;
+        let trash_path = path.clone();
+        let perm_path = path.clone();
+        let in_trash =
+            dirs::data_local_dir().is_some_and(|data| path.starts_with(data.join("Trash/files")));
+        let browse_path = path.clone();
+        let can_extract =
+            self.selection.len() == 1 && desktop::is_archive_path(&entry.path, entry.content_type);
+        let can_rename = self.selection.len() == 1
+            && !in_trash
+            && path.file_name().is_some_and(|name| name.to_str().is_some());
+        let has_clip = self.file_clipboard.is_some() && !in_trash;
+        let can_style_folder = entry.is_directory && !in_trash;
+        let rows = 15
+            + usize::from(!in_trash) * 2
+            + usize::from(can_extract)
+            + usize::from(can_open_with)
+            + usize::from(can_rename)
+            + usize::from(has_clip)
+            + usize::from(can_style_folder)
+            - usize::from(in_trash);
+        let height = px(rows as f32 * 32. + 10.);
+
+        Some(
+            div()
+                .id("file-menu-backdrop")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .child(
+                    div()
+                        .id("file-context-menu")
+                        .absolute()
+                        .occlude()
+                        .left(
+                            position
+                                .x
+                                .min((viewport.width - width - px(8.)).max(px(0.))),
+                        )
+                        .w(width)
+                        .max_h((viewport.height - px(16.)).max(px(30.)))
+                        .overflow_y_scroll()
+                        .p(px(6.))
+                        .rounded(px(12.))
+                        .border_1()
+                        .border_color(theme.surface_border)
+                        .bg(Hsla {
+                            a: 1.,
+                            ..theme.card
+                        })
+                        .shadow(theme::floating_panel_shadows(&theme))
+                        .text_size(px(13.))
+                        .text_color(theme.text_primary)
+                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                            this.context_menu = None;
+                            cx.notify();
+                        }))
+                        .when(!in_trash, |menu| {
+                            menu.child(
+                                item("file-menu-new-file", "New File…", "nav-documents").on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.open_power(PowerKind::NewFile, cx)
+                                    }),
+                                ),
+                            )
+                        })
+                        .child(item("file-menu-copy", "Copy", "copy").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.context_menu = None;
+                                this.copy_selection(false, cx);
+                            },
+                        )))
+                        .when(!in_trash, |menu| {
+                            menu.child(item("file-menu-cut", "Cut", "copy").on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.context_menu = None;
+                                    this.copy_selection(true, cx);
+                                },
+                            )))
+                        })
+                        .when(!in_trash, |menu| {
+                            menu.child(item("file-menu-paste", "Paste", "folder").on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.context_menu = None;
+                                    this.paste_selection(window, cx);
+                                }),
+                            ))
+                        })
+                        .when(!in_trash, |menu| {
+                            menu.child(item("file-menu-duplicate", "Duplicate", "copy").on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.context_menu = None;
+                                    this.duplicate_selected(window, cx);
+                                }),
+                            ))
+                        })
+                        .when(has_clip, |menu| {
+                            menu.child(
+                                item("file-menu-paste-link", "Paste as Link", "link").on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.context_menu = None;
+                                        this.paste_as_link(window, cx);
+                                    }),
+                                ),
+                            )
+                        })
+                        .when(can_style_folder, |menu| {
+                            menu.child(
+                                item("file-menu-folder-style", "Folder Appearance…", "palette")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.context_menu = None;
+                                        this.open_power(PowerKind::Folder, cx);
+                                    })),
+                            )
+                        })
+                        .child(item("file-menu-tab", "Open in New Tab", "folder").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.context_menu = None;
+                                if let Some(entry) =
+                                    this.selected_index.and_then(|i| this.entry_at(i))
+                                {
+                                    let path = if entry.is_directory {
+                                        entry.path.clone()
+                                    } else {
+                                        this.current_path.clone()
+                                    };
+                                    this.new_tab(path, cx);
+                                }
+                            }),
+                        ))
+                        .child(item("file-menu-preview", "Quick Look", "eye").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.context_menu = None;
+                                this.open_quick_look(cx);
+                            }),
+                        ))
+                        .when(!in_trash, |menu| {
+                            menu.child(
+                                item("file-menu-zip", "Compress to ZIP", "archive").on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.context_menu = None;
+                                        this.archive_selected(false, window, cx);
+                                    }),
+                                ),
+                            )
+                            .when(can_extract, |menu| {
+                                menu.child(
+                                    item("file-menu-extract", "Extract Archive", "archive")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.context_menu = None;
+                                            this.archive_selected(true, window, cx);
+                                        })),
+                                )
+                            })
+                        })
+                        .when(in_trash, |menu| {
+                            menu.child(item("file-menu-restore", "Restore", "rotate-ccw").on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.context_menu = None;
+                                    this.restore_selected(window, cx);
+                                }),
+                            ))
+                        })
+                        .child(item("file-menu-open", "Open", "external-link").on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.context_menu = None;
+                                this.selected_index = this
+                                    .filtered_indices
+                                    .iter()
+                                    .position(|&i| this.entries[i].path == open_path);
+                                this.open_selected(cx);
+                                cx.notify();
+                            }),
+                        ))
+                        .when(can_extract, |menu| {
+                            menu.child(
+                                item("file-menu-browse-archive", "Browse Archive…", "archive")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open_inspection(
+                                            InspectKind::Archive,
+                                            Some(browse_path.clone()),
+                                            cx,
+                                        )
+                                    })),
+                            )
+                        })
+                        .when(can_open_with, |menu| {
+                            menu.child(
+                                item("file-menu-open-with", "Open With…", "app-window").on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.context_menu = None;
+                                        this.open_apps(chooser_path.clone(), cx);
+                                        cx.notify();
+                                    }),
+                                ),
+                            )
+                        })
+                        .when(can_rename, |menu| {
+                            menu.child(item("file-menu-rename", "Rename…", "pencil").on_click(
+                                cx.listener(move |this, _, window, cx| {
+                                    this.context_menu = None;
+                                    this.begin_rename(rename_path.clone(), window, cx);
+                                }),
+                            ))
+                        })
+                        .child(item("file-menu-copy-name", "Copy Name", "copy").on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.context_menu = None;
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                    copy_name.clone(),
+                                ));
+                                cx.notify();
+                            }),
+                        ))
+                        .child(item("file-menu-copy-path", "Copy Path", "copy").on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.context_menu = None;
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                    copy_path.to_string_lossy().into_owned(),
+                                ));
+                                cx.notify();
+                            }),
+                        ))
+                        .child(
+                            item("file-menu-terminal", "Open in Terminal", "nav-terminal")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.context_menu = None;
+                                    this.open_terminal_with_status(&terminal_path, cx);
+                                })),
+                        )
+                        .when(!in_trash, |menu| {
+                            menu.child(item("file-menu-trash", "Move to Trash", "trash").on_click(
+                                cx.listener(move |this, _, window, cx| {
+                                    this.context_menu = None;
+                                    this.confirm_trash(trash_path.clone(), window, cx);
+                                }),
+                            ))
+                        })
+                        .child(
+                            item("file-menu-delete-permanent", "Delete Permanently…", "trash")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.context_menu = None;
+                                    if !this.selection.contains(&perm_path) {
+                                        this.selection.clear();
+                                        this.selection.insert(perm_path.clone());
+                                    }
+                                    this.delete_selected_permanently(window, cx);
+                                })),
+                        )
+                        .child(
+                            item("file-menu-properties", "Properties", "sliders").on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.context_menu = None;
+                                    this.selected_index = this
+                                        .filtered_indices
+                                        .iter()
+                                        .position(|&i| this.entries[i].path == info_path);
+                                    this.toggle_inspector(cx);
+                                }),
+                            ),
+                        )
+                        .with_animation(
+                            ("file-menu-enter", self.popover_epoch),
+                            crate::ui::spring::SPRING_SILKY.into_animation(200),
+                            {
+                                let top_y = f32::from(
+                                    position
+                                        .y
+                                        .min((viewport.height - height - px(8.)).max(px(0.))),
+                                );
+                                move |menu, progress| {
+                                    menu.top(px(top_y - 6. * (1. - progress)))
+                                        .opacity(progress.clamp(0., 1.))
+                                }
+                            },
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn render_folder_menu(
         &self,
         window: &Window,
@@ -232,7 +578,20 @@ impl MainWindow {
         let has_clip = self.file_clipboard.is_some();
         let current = self.current_path.clone();
         let win_path = self.current_path.clone();
-        let top_y = f32::from(position.y.min((viewport.height - height - px(8.)).max(px(0.))));
+        let sort_glyph = |sort| {
+            if self.sort_by != sort {
+                ""
+            } else if self.sort_reversed {
+                "nav-arrow-down"
+            } else {
+                "nav-arrow-up"
+            }
+        };
+        let top_y = f32::from(
+            position
+                .y
+                .min((viewport.height - height - px(8.)).max(px(0.))),
+        );
         let epoch = self.popover_epoch;
         Some(
             div()
@@ -245,7 +604,11 @@ impl MainWindow {
                         .id("folder-context-menu")
                         .absolute()
                         .occlude()
-                        .left(position.x.min((viewport.width - width - px(8.)).max(px(0.))))
+                        .left(
+                            position
+                                .x
+                                .min((viewport.width - width - px(8.)).max(px(0.))),
+                        )
                         .w(width)
                         .p(px(6.))
                         .rounded(px(12.))
@@ -255,7 +618,7 @@ impl MainWindow {
                             a: 1.,
                             ..theme.card
                         })
-                        .shadow(theme::floating_panel_shadows(&theme))
+                        .shadow(theme::popover_shadows(&theme))
                         .text_size(px(13.))
                         .text_color(theme.text_primary)
                         .on_mouse_down_out(cx.listener(|this, _, _, cx| {
@@ -263,18 +626,22 @@ impl MainWindow {
                             cx.notify();
                         }))
                         .when(!in_trash, |m| {
-                            m.child(item("fmenu-new-folder", "New Folder", "folder-01").on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.folder_menu = None;
-                                    this.create_new_folder(cx);
-                                }),
-                            ))
-                            .child(item("fmenu-new-file", "New File…", "nav-documents").on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.folder_menu = None;
-                                    this.open_power(PowerKind::NewFile, cx);
-                                }),
-                            ))
+                            m.child(
+                                item("fmenu-new-folder", "New Folder", "folder-01").on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.folder_menu = None;
+                                        this.create_new_folder(cx);
+                                    }),
+                                ),
+                            )
+                            .child(
+                                item("fmenu-new-file", "New File…", "nav-documents").on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.folder_menu = None;
+                                        this.open_power(PowerKind::NewFile, cx);
+                                    }),
+                                ),
+                            )
                             .child(item("fmenu-paste", "Paste", "copy").on_click(cx.listener(
                                 |this, _, window, cx| {
                                     this.folder_menu = None;
@@ -298,28 +665,36 @@ impl MainWindow {
                                     .iter()
                                     .map(|&i| this.entries[i].path.clone())
                                     .collect();
-                                this.selected_index = (!this.filtered_indices.is_empty()).then_some(0);
+                                this.selected_index =
+                                    (!this.filtered_indices.is_empty()).then_some(0);
                                 cx.notify();
                             }),
                         ))
-                        .child(item("fmenu-sort-name", "Sort by Name", "chevron-down-hi").on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.folder_menu = None;
-                                this.toggle_sort(SortBy::Name, cx);
-                            }),
-                        ))
-                        .child(item("fmenu-sort-size", "Sort by Size", "chevron-down-hi").on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.folder_menu = None;
-                                this.toggle_sort(SortBy::Size, cx);
-                            }),
-                        ))
-                        .child(item("fmenu-sort-mod", "Sort by Modified", "chevron-down-hi").on_click(
-                            cx.listener(|this, _, _, cx| {
+                        .child(
+                            item("fmenu-sort-name", "Sort by Name", sort_glyph(SortBy::Name))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.folder_menu = None;
+                                    this.toggle_sort(SortBy::Name, cx);
+                                })),
+                        )
+                        .child(
+                            item("fmenu-sort-size", "Sort by Size", sort_glyph(SortBy::Size))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.folder_menu = None;
+                                    this.toggle_sort(SortBy::Size, cx);
+                                })),
+                        )
+                        .child(
+                            item(
+                                "fmenu-sort-mod",
+                                "Sort by Modified",
+                                sort_glyph(SortBy::Modified),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.folder_menu = None;
                                 this.toggle_sort(SortBy::Modified, cx);
-                            }),
-                        ))
+                            })),
+                        )
                         .child(
                             item(
                                 "fmenu-view",
@@ -355,33 +730,40 @@ impl MainWindow {
                                 this.toggle_hidden(cx);
                             })),
                         )
-                        .child(item("fmenu-terminal", "Open in Terminal", "nav-terminal").on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                this.folder_menu = None;
-                                open_in_terminal(&current);
-                                cx.notify();
-                            }),
-                        ))
-                        .child(item("fmenu-window", "Open in New Window", "external-link").on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                this.folder_menu = None;
-                                this.open_new_window(win_path.clone(), cx);
-                            }),
-                        ))
-                        .child(item("fmenu-refresh", "Refresh", "rotate-cw").on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.folder_menu = None;
-                                this.refresh(cx);
-                            }),
-                        ))
-                        .child(item("fmenu-props", "Folder Properties", "sliders").on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.folder_menu = None;
-                                this.selected_index = None;
-                                this.selection.clear();
-                                this.toggle_inspector(cx);
-                            }),
-                        ))
+                        .child(
+                            item("fmenu-terminal", "Open in Terminal", "nav-terminal").on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.folder_menu = None;
+                                    this.open_terminal_with_status(&current, cx);
+                                }),
+                            ),
+                        )
+                        .child(
+                            item("fmenu-window", "Open in New Window", "external-link").on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.folder_menu = None;
+                                    this.open_new_window(win_path.clone(), cx);
+                                }),
+                            ),
+                        )
+                        .child(
+                            item("fmenu-refresh", "Refresh", "rotate-cw").on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.folder_menu = None;
+                                    this.refresh(cx);
+                                },
+                            )),
+                        )
+                        .child(
+                            item("fmenu-props", "Folder Properties", "sliders").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.folder_menu = None;
+                                    this.selected_index = None;
+                                    this.selection.clear();
+                                    this.toggle_inspector(cx);
+                                }),
+                            ),
+                        )
                         .with_animation(
                             ("folder-menu-enter", epoch),
                             crate::ui::spring::SPRING_SILKY.into_animation(200),
@@ -389,7 +771,7 @@ impl MainWindow {
                                 menu.top(px(top_y - 6. * (1. - progress)))
                                     .opacity(progress.clamp(0., 1.))
                             },
-                        )
+                        ),
                 )
                 .into_any_element(),
         )

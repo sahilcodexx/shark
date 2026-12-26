@@ -92,7 +92,7 @@ impl MainWindow {
                 }
             })
             .collect();
-        config.productivity=self.productivity.clone();
+        config.productivity = self.productivity.clone();
         config.active_tab = self.active_tab;
         config.last_directory = Some(self.current_path.clone());
         config.split_path = self.other_pane.as_ref().map(|pane| pane.path.clone());
@@ -335,40 +335,69 @@ impl MainWindow {
                 .flex_col()
                 .border_1()
                 .border_color(theme.surface_border)
-                .rounded(px(8.))
+                .rounded(px(10.))
+                .overflow_hidden()
                 .child(
                     div()
                         .px_2()
-                        .h(px(34.))
+                        .h(px(36.))
                         .flex_shrink_0()
+                        .bg(if theme.is_dark {
+                            gpui::rgba(0xffffff05)
+                        } else {
+                            gpui::rgba(0x00000003)
+                        })
+                        .border_b_1()
+                        .border_color(theme.surface_border)
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(icon_button("split-up", "arrow-up", false, true).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                if let Some(pane) = &mut this.other_pane {
-                                    if let Some(parent) = pane.path.parent() {
-                                        let next: PathBuf = parent.into();
-                                        pane.history.navigate_to(next.clone());
-                                        pane.path = next;
-                                        pane.selection.clear();
-                                        pane.active_tag = None;
-                                        pane.search_query.clear();
-                                        pane.folder_sizes.clear();
-                                        pane.scroll = UniformListScrollHandle::new();
-                                        this.refresh_other(cx);
-                                        this.save_session();
+                        .child(
+                            icon_button("split-up", "arrow-up", false, true, theme)
+                                .size(px(24.))
+                                .aria_label("Parent folder")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(pane) = &mut this.other_pane {
+                                        if let Some(parent) = pane.path.parent() {
+                                            let next: PathBuf = parent.into();
+                                            pane.history.navigate_to(next.clone());
+                                            pane.path = next;
+                                            pane.selection.clear();
+                                            pane.active_tag = None;
+                                            pane.search_query.clear();
+                                            pane.folder_sizes.clear();
+                                            pane.scroll = UniformListScrollHandle::new();
+                                            this.refresh_other(cx);
+                                            this.save_session();
+                                        }
                                     }
-                                }
-                            }),
-                        ))
+                                })),
+                        )
+                        .child(icon(Self::location_icon(&path), 14.).text_color(theme.text_muted))
                         .child(
                             div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(12.))
+                                .text_size(px(13.))
+                                .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(theme.text_muted)
-                                .child(path.to_string_lossy().into_owned()),
+                                .child(
+                                    path.file_name()
+                                        .map(|n| n.to_string_lossy().into_owned())
+                                        .unwrap_or_else(|| "/".to_string()),
+                                ),
+                        )
+                        .when_some(
+                            path.parent().map(|p| p.to_string_lossy().into_owned()),
+                            |row, parent| {
+                                row.child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(12.))
+                                        .text_color(theme.text_faint)
+                                        .child(parent),
+                                )
+                            },
                         ),
                 )
                 .children(pane.error.as_ref().map(|error| {
@@ -441,52 +470,59 @@ impl MainWindow {
                                 .size(px(if grid { thumb_height * 0.85 } else { 20. }))
                                 .into_any_element()
                         };
-                        Self::draggable_row(div().id(("split-row", first + index)), entry, thumb, theme, cx)
-                            .rounded(px(8.))
-                            .hover(|style| style.bg(theme.card_hover))
-                            .cursor_pointer()
-                            .when(grid, |element| {
-                                element
-                                    .w(px(width))
-                                    .h(px(height))
-                                    .p_1p5()
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .justify_between()
-                            })
-                            .when(!grid, |element| {
-                                element.flex_1().px_3().flex().items_center().gap_2()
-                            })
-                            .child(
+                        Self::draggable_row(
+                            div().id(("split-row", first + index)),
+                            entry,
+                            thumb,
+                            theme,
+                            cx,
+                        )
+                        .rounded(px(8.))
+                        .hover(|style| style.bg(theme.card_hover))
+                        .cursor_pointer()
+                        .when(grid, |element| {
+                            element
+                                .w(px(width))
+                                .h(px(height))
+                                .p_1p5()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .justify_between()
+                        })
+                        .when(!grid, |element| {
+                            element.flex_1().px_3().flex().items_center().gap_2()
+                        })
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .overflow_hidden()
+                                .w(px(if grid { width - 12. } else { 20. }))
+                                .h(px(if grid { thumb_height } else { 20. }))
+                                .child(preview),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .max_w_full()
+                                .truncate()
+                                .text_size(px(if grid { 13. } else { theme::TEXT_BODY }))
+                                .text_color(theme.text_primary)
+                                .child(entry.name.clone()),
+                        )
+                        .when(grid, |element| {
+                            element.child(
                                 div()
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .overflow_hidden()
-                                    .w(px(if grid { width - 12. } else { 20. }))
-                                    .h(px(if grid { thumb_height } else { 20. }))
-                                    .child(preview),
+                                    .text_size(px(11.))
+                                    .text_color(theme.text_muted)
+                                    .child(entry.formatted_size()),
                             )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .max_w_full()
-                                    .truncate()
-                                    .text_size(px(if grid { 13. } else { theme::TEXT_BODY }))
-                                    .text_color(theme.text_primary)
-                                    .child(entry.name.clone()),
-                            )
-                            .when(grid, |element| {
-                                element.child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(theme.text_muted)
-                                        .child(entry.formatted_size()),
-                                )
-                            })
-                            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                        })
+                        .on_click(cx.listener(
+                            move |this, event: &ClickEvent, _, cx| {
                                 this.activate_other(cx);
                                 if let Some(index) = this
                                     .filtered_indices
@@ -499,17 +535,22 @@ impl MainWindow {
                                     if folder {
                                         this.navigate_to(path.clone(), cx);
                                     } else {
-                                        open_path(&path);
+                                        this.open_path_with_status(&path, cx);
                                     }
                                 }
-                            }))
+                            },
+                        ))
                     }))
                     .into_any_element()
             })
             .collect()
     }
 
-    pub(super) fn render_pins(&self, theme: &theme::ThemeColors, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    pub(super) fn render_pins(
+        &self,
+        theme: &theme::ThemeColors,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
         let selection = theme.selection;
         let fixed = crate::config::Config::standard_folders();
         let desktop_dir = dirs::desktop_dir();
@@ -609,7 +650,7 @@ impl MainWindow {
                             .child("Favorites"),
                     )
                     .child(
-                        icon_button("pin-current", "add-01", false, true)
+                        icon_button("pin-current", "add-01", false, true, theme)
                             .size(px(20.))
                             .aria_label("Pin current folder")
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -618,91 +659,121 @@ impl MainWindow {
                             })),
                     ),
             )
-            .children(
-                rows.enumerate()
-                    .map(|(row_index, (permanent, index, path))| {
-                        let target = path.clone();
-                        let pin = path.clone();
-                        let is_active = self.current_path == *path;
-                        let pin_group = SharedString::from(format!("pin-g-{row_index}"));
-                        let row_icon = icon_for_path(path);
-                        let row_label = label_for_path(path);
-                        let row = div()
-                            .id(("pinned", row_index))
-                            .group(pin_group.clone())
-                            .h(px(theme::SIDEBAR_ROW_HEIGHT))
-                            .px_2()
-                            .rounded(px(6.))
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .cursor_pointer()
-                            .when(is_active, |row| row.bg(theme.sidebar_selected))
-                            .when(!is_active, |row| row.hover(|style| style.bg(theme.sidebar_hover)))
-                            .when(!permanent, |row| {
-                                row.on_drag(PinDrag(path.clone()), |value, _, _, cx| {
-                                    cx.new(|_| value.clone())
-                                })
-                            })
-                            .drag_over::<PinDrag>(move |style, _, _, _| style.bg(selection))
-                            .on_drop(cx.listener(move |this, value: &PinDrag, _, cx| {
-                                if permanent {
-                                    return;
-                                }
-                                if let Some(from) = this.pinned.iter().position(|p| p == &value.0) {
-                                    let path = this.pinned.remove(from);
-                                    this.pinned.insert(index.min(this.pinned.len()), path);
-                                    this.save_session();
-                                    cx.notify();
-                                }
-                            }))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.navigate_to(target.clone(), cx)
-                            }))
-                            .child(icon(row_icon, 14.).text_color(if is_active {
-                                theme.accent
-                            } else {
-                                theme.text_muted
-                            }))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(theme::TEXT_BODY))
-                                    .text_color(if is_active {
-                                        theme.accent
-                                    } else {
-                                        theme.text_primary
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .when_some(
+                        self.sidebar_hover
+                            .and_then(|(section, y)| (section == "fav").then_some(y)),
+                        |col, hover_y| {
+                            col.child(crate::ui::spring::sidebar_hover_pill(
+                                "fav-hover-pill",
+                                hover_y,
+                                theme,
+                            ))
+                        },
+                    )
+                    .children(
+                        rows.enumerate()
+                            .map(|(row_index, (permanent, index, path))| {
+                                let target = path.clone();
+                                let pin = path.clone();
+                                let is_active = self.current_path == *path;
+                                let pin_group = SharedString::from(format!("pin-g-{row_index}"));
+                                let row_icon = icon_for_path(path);
+                                let row_label = label_for_path(path);
+                                let hover_y = row_index as f32 * (theme::SIDEBAR_ROW_HEIGHT + 2.);
+                                let row = div()
+                                    .id(("pinned", row_index))
+                                    .relative()
+                                    .group(pin_group.clone())
+                                    .h(px(theme::SIDEBAR_ROW_HEIGHT))
+                                    .px_2()
+                                    .rounded(px(6.))
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .cursor_pointer()
+                                    .when(is_active, |row| row.bg(theme.sidebar_selected))
+                                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                        if *hovered {
+                                            this.sidebar_hover = Some(("fav", hover_y));
+                                            cx.notify();
+                                        } else if this.sidebar_hover == Some(("fav", hover_y)) {
+                                            this.sidebar_hover = None;
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .when(!permanent, |row| {
+                                        row.on_drag(PinDrag(path.clone()), |value, _, _, cx| {
+                                            cx.new(|_| value.clone())
+                                        })
                                     })
-                                    .font_weight(if is_active {
-                                        gpui::FontWeight::MEDIUM
-                                    } else {
-                                        gpui::FontWeight::NORMAL
-                                    })
-                                    .child(row_label),
-                            )
-                            .when(!permanent, |row| {
-                                row.child(
-                                    icon_button(("unpin", index), "cancel-01", false, true)
-                                        .size(px(20.))
-                                        .opacity(0.0)
-                                        .group_hover(pin_group, |s| s.opacity(1.0))
-                                        .aria_label("Unpin folder")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.pinned.retain(|p| p != &pin);
+                                    .drag_over::<PinDrag>(move |style, _, _, _| style.bg(selection))
+                                    .on_drop(cx.listener(move |this, value: &PinDrag, _, cx| {
+                                        if permanent {
+                                            return;
+                                        }
+                                        if let Some(from) =
+                                            this.pinned.iter().position(|p| p == &value.0)
+                                        {
+                                            let path = this.pinned.remove(from);
+                                            this.pinned.insert(index.min(this.pinned.len()), path);
                                             this.save_session();
                                             cx.notify();
-                                        })),
-                                )
-                            });
-                        if path == Path::new("recent:///") {
-                            row
-                        } else {
-                            Self::folder_drop_target(row, path.clone(), *theme, cx)
-                        }
-                    }),
+                                        }
+                                    }))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.navigate_to(target.clone(), cx)
+                                    }))
+                                    .child(icon(row_icon, 14.).text_color(if is_active {
+                                        theme.accent
+                                    } else {
+                                        theme.text_muted
+                                    }))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(theme::TEXT_BODY))
+                                            .text_color(if is_active {
+                                                theme.accent
+                                            } else {
+                                                theme.text_primary
+                                            })
+                                            .font_weight(if is_active {
+                                                gpui::FontWeight::MEDIUM
+                                            } else {
+                                                gpui::FontWeight::NORMAL
+                                            })
+                                            .child(row_label),
+                                    )
+                                    .when(!permanent, |row| {
+                                        row.child(
+                                            icon_button(("unpin", index), "cancel-01", false, true, theme)
+                                                .size(px(20.))
+                                                .opacity(0.0)
+                                                .group_hover(pin_group, |s| s.opacity(1.0))
+                                                .aria_label("Unpin folder")
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.pinned.retain(|p| p != &pin);
+                                                    this.save_session();
+                                                    cx.notify();
+                                                })),
+                                        )
+                                    });
+                                if path == Path::new("recent:///") {
+                                    row
+                                } else {
+                                    Self::folder_drop_target(row, path.clone(), *theme, cx)
+                                }
+                            }),
+                    ),
             )
             .when(!extra_media.is_empty(), |col| {
                 let expanded = self.more_favorites_open;
@@ -724,7 +795,14 @@ impl MainWindow {
                             this.more_favorites_open = !this.more_favorites_open;
                             cx.notify();
                         }))
-                        .child(icon(if expanded { "chevron-down-hi" } else { "chevron-right" }, 11.))
+                        .child(icon(
+                            if expanded {
+                                "chevron-down-hi"
+                            } else {
+                                "chevron-right"
+                            },
+                            11.,
+                        ))
                         .child(if expanded { "Less" } else { "Media" }),
                 )
                 .when(expanded, |col| {
@@ -749,14 +827,22 @@ impl MainWindow {
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.navigate_to(target.clone(), cx);
                                 }))
-                                .child(icon(row_icon, 13.5).text_color(if is_active { theme.accent } else { theme.text_muted }))
+                                .child(icon(row_icon, 13.5).text_color(if is_active {
+                                    theme.accent
+                                } else {
+                                    theme.text_muted
+                                }))
                                 .child(
                                     div()
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
                                         .text_size(px(theme::TEXT_BODY))
-                                        .text_color(if is_active { theme.accent } else { theme.text_primary })
+                                        .text_color(if is_active {
+                                            theme.accent
+                                        } else {
+                                            theme.text_primary
+                                        })
                                         .child(row_label),
                                 ),
                             path,
@@ -767,7 +853,9 @@ impl MainWindow {
                 })
             })
             .when(
-                self.pinned.iter().all(|p| primary_items.contains(p) || fixed.contains(p))
+                self.pinned
+                    .iter()
+                    .all(|p| primary_items.contains(p) || fixed.contains(p))
                     && self.pinned.is_empty(),
                 |col| {
                     col.child(
@@ -939,7 +1027,7 @@ impl MainWindow {
         self.sizes_cancel.store(true, Ordering::Relaxed);
         self.sizes_cancel = Arc::new(AtomicBool::new(false));
         let cancel = self.sizes_cancel.clone();
-        let result_cancel=cancel.clone();
+        let result_cancel = cancel.clone();
         let paths = self
             .entries
             .iter()
@@ -962,7 +1050,9 @@ impl MainWindow {
             .detach();
         cx.spawn(async move |view, cx| {
             while let Ok((path, size)) = receive.recv().await {
-                if result_cancel.load(Ordering::Relaxed) {break;}
+                if result_cancel.load(Ordering::Relaxed) {
+                    break;
+                }
                 if view
                     .update(cx, |this, cx| {
                         this.folder_sizes.insert(path, size.ok());
@@ -1005,9 +1095,15 @@ impl MainWindow {
             return None;
         }
         let width = 268.;
-        let left = self.tools_bounds.map(|bounds| f32::from(bounds.right()) - width)
-            .unwrap_or(250.).clamp(12., (self.window_size.0 as f32 - width - 12.).max(12.));
-        let top = self.tools_bounds.map(|bounds| f32::from(bounds.bottom()) + 8.).unwrap_or(60.);
+        let left = self
+            .tools_bounds
+            .map(|bounds| f32::from(bounds.right()) - width)
+            .unwrap_or(250.)
+            .clamp(12., (self.window_size.0 as f32 - width - 12.).max(12.));
+        let top = self
+            .tools_bounds
+            .map(|bounds| f32::from(bounds.bottom()) + 8.)
+            .unwrap_or(60.);
         let epoch = self.popover_epoch;
         let card_bg: Hsla = if theme.is_dark {
             gpui::rgba(0x1c1f26f7).into()
@@ -1054,11 +1150,35 @@ impl MainWindow {
 
     pub(super) fn render_tools(&self, theme: &theme::ThemeColors, cx: &mut Context<Self>) -> Div {
         let item = |id: &'static str, label: &'static str, glyph: &'static str| {
-            let command=match id {"tool-new-tab"=>Some("New tab"),"toggle-split"=>Some("Split view"),"advanced-search"=>Some("Search filters"),"tool-undo"=>Some("Undo"),_=>None};
-            let key=command.and_then(|name| comfort::SHORTCUTS.iter().find(|(key,_)|*key==name).map(|(_,default)|self.comfort.shortcuts.get(name).map(String::as_str).unwrap_or(default).to_owned()));
+            let command = match id {
+                "tool-new-tab" => Some("New tab"),
+                "toggle-split" => Some("Split view"),
+                "advanced-search" => Some("Search filters"),
+                "tool-undo" => Some("Undo"),
+                _ => None,
+            };
+            let key = command.and_then(|name| {
+                comfort::SHORTCUTS
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, default)| {
+                        self.comfort
+                            .shortcuts
+                            .get(name)
+                            .map(String::as_str)
+                            .unwrap_or(default)
+                            .to_owned()
+                    })
+            });
             let enabled = id != "bulk-rename" || !self.selection.is_empty();
-            theme::menu_item(id,label,glyph,key,enabled,theme)
-                .when(!enabled, |row| row.child(div().text_size(px(11.)).text_color(theme.text_muted).child("Select files")))
+            theme::menu_item(id, label, glyph, key, enabled, theme).when(!enabled, |row| {
+                row.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(theme.text_muted)
+                        .child("Select files"),
+                )
+            })
         };
         let heading = |label: &'static str| {
             div()
@@ -1076,33 +1196,94 @@ impl MainWindow {
             .gap(px(1.))
             .text_size(px(13.))
             .child(heading("CREATE & WORKSPACE"))
-            .children([(0,"New File…","nav-documents",PowerKind::NewFile),(1,"Search File Contents…","search",PowerKind::Content),(2,"Git Status…","git-branch",PowerKind::Git),(3,"Workspaces…","layers",PowerKind::Workspaces),(4,"Custom Actions…","nav-terminal",PowerKind::Actions),(5,"Folder Appearance…","palette",PowerKind::Folder),(6,"Operation History…","clock",PowerKind::History)].into_iter().map(|(i,label,glyph,kind)|theme::menu_item(("power-tool",i as usize),label,glyph,None,true,theme).on_click(cx.listener(move|this,_,_,cx|this.open_power(kind,cx)))))
-            .child(item("tool-new-tab", "New Tab", "add-01").on_click(cx.listener(|this, _, _, cx| {
-                this.show_browser_tools = false;
-                this.new_tab(this.current_path.clone(), cx);
-            })))
+            .children(
+                [
+                    (0, "New File…", "nav-documents", PowerKind::NewFile),
+                    (1, "Search File Contents…", "search", PowerKind::Content),
+                    (2, "Git Status…", "git-branch", PowerKind::Git),
+                    (3, "Workspaces…", "layers", PowerKind::Workspaces),
+                    (4, "Custom Actions…", "nav-terminal", PowerKind::Actions),
+                    (5, "Folder Appearance…", "palette", PowerKind::Folder),
+                    (6, "Operation History…", "clock", PowerKind::History),
+                ]
+                .into_iter()
+                .map(|(i, label, glyph, kind)| {
+                    theme::menu_item(("power-tool", i as usize), label, glyph, None, true, theme)
+                        .on_click(cx.listener(move |this, _, _, cx| this.open_power(kind, cx)))
+                }),
+            )
+            .child(
+                item("tool-new-tab", "New Tab", "add-01").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.show_browser_tools = false;
+                        this.new_tab(this.current_path.clone(), cx);
+                    },
+                )),
+            )
             .child(div().h(px(1.)).mx_2().my_1().bg(theme.surface_border))
             .child(heading("INSPECT"))
-            .children([(0,"Browse Archive…","nav-archive",InspectKind::Archive),(1,"Compare Folders…","nav-compare",InspectKind::Compare),(2,"SHA-256 Checksum…","check-hi",InspectKind::Checksum)].into_iter().map(|(index,label,glyph,kind)|
-                theme::menu_item(("inspect-tool",index as usize),label,glyph,None,true,theme).on_click(cx.listener(move|this,_,_,cx|this.open_inspection(kind,None,cx)))))
+            .children(
+                [
+                    (0, "Browse Archive…", "nav-archive", InspectKind::Archive),
+                    (1, "Compare Folders…", "nav-compare", InspectKind::Compare),
+                    (2, "SHA-256 Checksum…", "check-hi", InspectKind::Checksum),
+                ]
+                .into_iter()
+                .map(|(index, label, glyph, kind)| {
+                    theme::menu_item(
+                        ("inspect-tool", index as usize),
+                        label,
+                        glyph,
+                        None,
+                        true,
+                        theme,
+                    )
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.open_inspection(kind, None, cx)),
+                    )
+                }),
+            )
             .child(
-                item("disk-usage", "Storage…", "hard-drive")
-                    .on_click(cx.listener(|this, _, _, cx| {
+                item("disk-usage", "Storage…", "hard-drive").on_click(cx.listener(
+                    |this, _, _, cx| {
                         this.start_storage(this.current_path.clone(), cx);
-                    })),
+                    },
+                )),
             )
             .child(div().h(px(1.)).mx_2().my_1().bg(theme.surface_border))
             .child(heading("VIEW & TOOLS"))
             .child(
-                item("toggle-split", if self.other_pane.is_some() { "Close Split View" } else { "Split View" }, "sidebar-left")
-                    .on_click(cx.listener(|this, _, _, cx| {this.show_browser_tools=false;this.toggle_split(cx);})),
+                item(
+                    "toggle-split",
+                    if self.other_pane.is_some() {
+                        "Close Split View"
+                    } else {
+                        "Split View"
+                    },
+                    "sidebar-left",
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.show_browser_tools = false;
+                    this.toggle_split(cx);
+                })),
             )
             .child(
-                theme::menu_item("toggle-terminal-drawer", if self.terminal.open { "Close Terminal Drawer" } else { "Terminal Drawer" }, "nav-terminal", Some("F4".into()), true, theme)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.show_browser_tools = false;
-                        this.toggle_terminal_drawer(cx);
-                    })),
+                theme::menu_item(
+                    "toggle-terminal-drawer",
+                    if self.terminal.open {
+                        "Close Terminal Drawer"
+                    } else {
+                        "Terminal Drawer"
+                    },
+                    "nav-terminal",
+                    Some("F4".into()),
+                    true,
+                    theme,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.show_browser_tools = false;
+                    this.toggle_terminal_drawer(cx);
+                })),
             )
             .child(
                 theme::menu_item("manage-tags-menu", "Manage Tags…", "tag", None, true, theme)
@@ -1113,8 +1294,13 @@ impl MainWindow {
                     })),
             )
             .child(
-                item("bulk-rename", "Bulk Rename…", "pencil")
-                    .on_click(cx.listener(|this, _, _, cx| {if !this.selection.is_empty(){this.open_tool(ToolKind::Rename, cx);}})),
+                item("bulk-rename", "Bulk Rename…", "pencil").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        if !this.selection.is_empty() {
+                            this.open_tool(ToolKind::Rename, cx);
+                        }
+                    },
+                )),
             )
             .child(
                 item("advanced-search", "Search Filters…", "filter")
@@ -1125,12 +1311,20 @@ impl MainWindow {
                     .on_click(cx.listener(|this, _, _, cx| this.calculate_sizes(cx))),
             )
             .child(
-                item("duplicates", "Find Duplicates…", "copy")
-                    .on_click(
-                        cx.listener(|this, _, _, cx| this.open_tool(ToolKind::Duplicates, cx)),
-                    ),
+                item("duplicates", "Find Duplicates…", "copy").on_click(
+                    cx.listener(|this, _, _, cx| this.open_tool(ToolKind::Duplicates, cx)),
+                ),
             )
-            .when(!self.undo_stack.is_empty(), |menu| menu.child(item("tool-undo", "Undo File Operation", "rotate-ccw").on_click(cx.listener(|this, _, window, cx| {this.show_browser_tools=false;this.undo_last(window,cx);}))))
+            .when(!self.undo_stack.is_empty(), |menu| {
+                menu.child(
+                    item("tool-undo", "Undo File Operation", "rotate-ccw").on_click(cx.listener(
+                        |this, _, window, cx| {
+                            this.show_browser_tools = false;
+                            this.undo_last(window, cx);
+                        },
+                    )),
+                )
+            })
             .children(
                 self.saved_searches
                     .iter()
@@ -1158,7 +1352,7 @@ impl MainWindow {
                                     })),
                             )
                             .child(
-                                icon_button(("remove-search", index), "cancel-01", false, true)
+                                icon_button(("remove-search", index), "cancel-01", false, true, theme)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.saved_searches.remove(index);
                                         this.save_session();
@@ -1471,7 +1665,11 @@ impl MainWindow {
         )
     }
 
-    pub(super) fn render_smart_folders(&self, theme: &theme::ThemeColors, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_smart_folders(
+        &self,
+        theme: &theme::ThemeColors,
+        cx: &mut Context<Self>,
+    ) -> Div {
         if self.saved_searches.is_empty() {
             return div();
         }
@@ -1488,50 +1686,63 @@ impl MainWindow {
                     .text_color(theme.text_muted)
                     .child("Smart Folders"),
             )
-            .children(self.saved_searches.iter().enumerate().map(|(index, saved)| {
-                let root = saved.root.clone();
-                let query = saved.query.clone();
-                div()
-                    .id(("smart-folder", index))
-                    .h(px(theme::SIDEBAR_ROW_HEIGHT))
-                    .px_2()
-                    .rounded(px(6.))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme.sidebar_hover))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.navigate_to(root.clone(), cx);
-                        if let Ok(parsed) = tools::Search::parse(&query) {
-                            this.extended_search = Some((query.clone(), parsed));
-                            this.sort_and_filter();
-                            cx.notify();
-                        }
-                    }))
-                    .child(icon("search", 13.).text_color(theme.text_muted))
-                    .child(
+            .children(
+                self.saved_searches
+                    .iter()
+                    .enumerate()
+                    .map(|(index, saved)| {
+                        let root = saved.root.clone();
+                        let query = saved.query.clone();
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(12.))
-                            .text_color(theme.text_primary)
-                            .child(saved.query.clone()),
-                    )
-                    .child(
-                        icon_button(("remove-smart-folder", index), "cancel-01", false, true)
-                            .size(px(22.))
+                            .id(("smart-folder", index))
+                            .h(px(theme::SIDEBAR_ROW_HEIGHT))
+                            .px_2()
+                            .rounded(px(6.))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme.sidebar_hover))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                if index < this.saved_searches.len() {
-                                    this.saved_searches.remove(index);
-                                    this.save_session();
+                                this.navigate_to(root.clone(), cx);
+                                if let Ok(parsed) = tools::Search::parse(&query) {
+                                    this.extended_search = Some((query.clone(), parsed));
+                                    this.sort_and_filter();
                                     cx.notify();
                                 }
-                            })),
-                    )
-            }))
+                            }))
+                            .child(icon("search", 13.).text_color(theme.text_muted))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .text_color(theme.text_primary)
+                                    .child(saved.query.clone()),
+                            )
+                            .child(
+                                icon_button(
+                                    ("remove-smart-folder", index),
+                                    "cancel-01",
+                                    false,
+                                    true,
+                                    theme,
+                                )
+                                .size(px(22.))
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        if index < this.saved_searches.len() {
+                                            this.saved_searches.remove(index);
+                                            this.save_session();
+                                            cx.notify();
+                                        }
+                                    },
+                                )),
+                            )
+                    }),
+            )
     }
 
     pub(super) fn render_permissions(

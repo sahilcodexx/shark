@@ -183,7 +183,7 @@ impl MainWindow {
                                         .child("Manage Tags"),
                                 )
                                 .child(
-                                    icon_button("close-tag-manager", "cancel-01", false, true)
+                                    icon_button("close-tag-manager", "cancel-01", false, true, theme)
                                         .aria_label("Close tag manager")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.show_tag_manager = false;
@@ -238,7 +238,7 @@ impl MainWindow {
                                                 .items_center()
                                                 .gap_1()
                                                 .child(
-                                                    icon_button(("edit-tag", idx), "pencil", is_editing, true)
+                                                    icon_button(("edit-tag", idx), "pencil", is_editing, true, theme)
                                                         .size(px(24.))
                                                         .aria_label("Rename tag")
                                                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -254,7 +254,7 @@ impl MainWindow {
                                                         })),
                                                 )
                                                 .child(
-                                                    icon_button(("delete-tag", idx), "trash", false, true)
+                                                    icon_button(("delete-tag", idx), "trash", false, true, theme)
                                                         .size(px(24.))
                                                         .aria_label("Delete tag")
                                                         .on_click(cx.listener(move |this, _, _, cx| {

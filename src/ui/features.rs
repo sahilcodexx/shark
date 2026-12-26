@@ -281,7 +281,7 @@ impl MainWindow {
                             .child(label),
                     )
                     .child(
-                        icon_button(("close-tab", index), "cancel-01", false, true).on_click(
+                        icon_button(("close-tab", index), "cancel-01", false, true, theme).on_click(
                             cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.close_tab(index, cx);
@@ -290,27 +290,52 @@ impl MainWindow {
                     );
                 Self::folder_drop_target(row, target, *theme, cx).on_drag_move(cx.listener(
                     move |this, event: &gpui::DragMoveEvent<DraggedFile>, window, cx| {
-                        if !event.bounds.contains(&event.event.position) || this.active_tab==index {
-                            if this.comfort.tab_hover.as_ref().is_some_and(|(tab,_)|*tab==index){this.comfort.tab_hover=None;}
+                        if !event.bounds.contains(&event.event.position) || this.active_tab == index
+                        {
+                            if this
+                                .comfort
+                                .tab_hover
+                                .as_ref()
+                                .is_some_and(|(tab, _)| *tab == index)
+                            {
+                                this.comfort.tab_hover = None;
+                            }
                             return;
                         }
-                        if this.comfort.tab_hover.as_ref().is_some_and(|(tab,_)|*tab==index){return;}
-                        let bounds=event.bounds;
-                        let task=cx.spawn_in(window,async move|view,cx|{
-                            cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
-                            let _=cx.update(|window,cx|{
-                                if cx.has_active_drag()&&bounds.contains(&window.mouse_position()) {
-                                    let _=view.update(cx,|this,cx|{this.comfort.tab_hover=None;this.switch_tab(index,cx);});
+                        if this
+                            .comfort
+                            .tab_hover
+                            .as_ref()
+                            .is_some_and(|(tab, _)| *tab == index)
+                        {
+                            return;
+                        }
+                        let bounds = event.bounds;
+                        let task = cx.spawn_in(window, async move |view, cx| {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(500))
+                                .await;
+                            let _ = cx.update(|window, cx| {
+                                if cx.has_active_drag() && bounds.contains(&window.mouse_position())
+                                {
+                                    let _ = view.update(cx, |this, cx| {
+                                        this.comfort.tab_hover = None;
+                                        this.switch_tab(index, cx);
+                                    });
                                 }
                             });
                         });
-                        this.comfort.tab_hover=Some((index,task));
+                        this.comfort.tab_hover = Some((index, task));
                     },
                 ))
             }))
-            .child(icon_button("new-tab", "add-01", false, true).aria_label("New tab").on_click(
-                cx.listener(|this, _, _, cx| this.new_tab(this.current_path.clone(), cx)),
-            ))
+            .child(
+                icon_button("new-tab", "add-01", false, true, theme)
+                    .aria_label("New tab")
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.new_tab(this.current_path.clone(), cx)),
+                    ),
+            )
     }
 
     pub(super) fn start_transfer(
@@ -325,11 +350,19 @@ impl MainWindow {
             return;
         }
         if self.operation.as_ref().is_some_and(|op| op.busy) {
-            self.comfort.queue.push_back(TransferRequest {
+            let request = TransferRequest {
                 paths,
                 destination,
                 moving,
+            };
+            self.comfort.queue.push_back(request.clone());
+            let mut pending = crate::filesystem::journal::load();
+            pending.push(crate::filesystem::journal::JournalEntry {
+                paths: request.paths,
+                destination: request.destination,
+                moving: request.moving,
             });
+            crate::filesystem::journal::save(&pending);
             cx.notify();
             return;
         }
@@ -354,11 +387,12 @@ impl MainWindow {
             busy: true,
             message: None,
         });
-        let mut journal_entries = vec![crate::filesystem::journal::JournalEntry {
+        let active_journal = crate::filesystem::journal::JournalEntry {
             paths: paths.clone(),
             destination: destination.clone(),
             moving,
-        }];
+        };
+        let mut journal_entries = vec![active_journal.clone()];
         for req in &self.comfort.queue {
             journal_entries.push(crate::filesystem::journal::JournalEntry {
                 paths: req.paths.clone(),
@@ -439,7 +473,17 @@ impl MainWindow {
                                 jobs::Collision::Skip
                             }
                             _ => {
-                                crate::filesystem::journal::clear();
+                                let _ = view.update(cx, |this, _| {
+                                    let mut pending = vec![active_journal.clone()];
+                                    pending.extend(this.comfort.queue.iter().map(|req| {
+                                        crate::filesystem::journal::JournalEntry {
+                                            paths: req.paths.clone(),
+                                            destination: req.destination.clone(),
+                                            moving: req.moving,
+                                        }
+                                    }));
+                                    crate::filesystem::journal::save(&pending);
+                                });
                                 let _ = view.update(cx, |this, cx| {
                                     if let Some(op) = &mut this.operation {
                                         op.busy = false;
@@ -485,7 +529,7 @@ impl MainWindow {
             let (send, receive) = async_channel::unbounded();
             executor
                 .spawn(async move {
-                    jobs::run_pausable(plans, moving, cancel, paused, |event| {
+                    jobs::run_pausable(plans, moving, &cancel, &paused, |event| {
                         let _ = send.send_blocking(event);
                     });
                 })
@@ -534,19 +578,27 @@ impl MainWindow {
                                 if errors.is_empty() && !cancelled && moving {
                                     this.file_clipboard = None;
                                 }
-                                if this.comfort.queue.is_empty() && (errors.is_empty() || cancelled) {
+                                let mut pending: Vec<_> = this
+                                    .comfort
+                                    .retry
+                                    .as_ref()
+                                    .map(|req| crate::filesystem::journal::JournalEntry {
+                                        paths: req.paths.clone(),
+                                        destination: req.destination.clone(),
+                                        moving: req.moving,
+                                    })
+                                    .into_iter()
+                                    .collect();
+                                pending.extend(this.comfort.queue.iter().map(|req| {
+                                    crate::filesystem::journal::JournalEntry {
+                                        paths: req.paths.clone(),
+                                        destination: req.destination.clone(),
+                                        moving: req.moving,
+                                    }
+                                }));
+                                if pending.is_empty() {
                                     crate::filesystem::journal::clear();
                                 } else {
-                                    let pending: Vec<_> = this
-                                        .comfort
-                                        .queue
-                                        .iter()
-                                        .map(|req| crate::filesystem::journal::JournalEntry {
-                                            paths: req.paths.clone(),
-                                            destination: req.destination.clone(),
-                                            moving: req.moving,
-                                        })
-                                        .collect();
                                     crate::filesystem::journal::save(&pending);
                                 }
                                 if let Some(op) = &mut this.operation {
@@ -597,17 +649,60 @@ impl MainWindow {
         }
     }
 
-    pub(super) fn undo_last(&mut self,window:&mut Window,cx:&mut Context<Self>){self.reverse_history(false,window,cx);}
-    pub(super) fn redo_last(&mut self,window:&mut Window,cx:&mut Context<Self>){self.reverse_history(true,window,cx);}
-    fn reverse_history(&mut self,redo:bool,window:&mut Window,cx:&mut Context<Self>){
-        if self.operation.as_ref().is_some_and(|o|o.busy){return;}
-        let Some(mut actions)=(if redo{&mut self.redo_stack}else{&mut self.undo_stack}).pop()else{return;};
-        let cancel=Arc::new(AtomicBool::new(false));
-        self.operation=Some(TaskState{label:if redo{"Redoing operation"}else{"Undoing operation"}.into(),bytes:0,total:0,items:0,count:actions.len(),name:String::new(),started:Instant::now(),cancel:cancel.clone(),paused:Arc::new(AtomicBool::new(false)),busy:true,message:None});
-        let job=cx.background_executor().spawn(async move{
-            let(mut inverse,mut error,mut reversible)=(Vec::new(),None,true);
-            while let Some(action)=actions.last(){match jobs::undo_reversible(action,&cancel){Ok(Some(action))=>inverse.push(action),Ok(None)=>reversible=false,Err(e)=>{error=Some(e);break;}}actions.pop();}
-            if !reversible{inverse.clear();}(actions,inverse,error,reversible)
+    pub(super) fn undo_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reverse_history(false, window, cx);
+    }
+    pub(super) fn redo_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reverse_history(true, window, cx);
+    }
+    fn reverse_history(&mut self, redo: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.operation.as_ref().is_some_and(|o| o.busy) {
+            return;
+        }
+        let Some(mut actions) = (if redo {
+            &mut self.redo_stack
+        } else {
+            &mut self.undo_stack
+        })
+        .pop() else {
+            return;
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.operation = Some(TaskState {
+            label: if redo {
+                "Redoing operation"
+            } else {
+                "Undoing operation"
+            }
+            .into(),
+            bytes: 0,
+            total: 0,
+            items: 0,
+            count: actions.len(),
+            name: String::new(),
+            started: Instant::now(),
+            cancel: cancel.clone(),
+            paused: Arc::new(AtomicBool::new(false)),
+            busy: true,
+            message: None,
+        });
+        let job = cx.background_executor().spawn(async move {
+            let (mut inverse, mut error, mut reversible) = (Vec::new(), None, true);
+            while let Some(action) = actions.last() {
+                match jobs::undo_reversible(action, &cancel) {
+                    Ok(Some(action)) => inverse.push(action),
+                    Ok(None) => reversible = false,
+                    Err(e) => {
+                        error = Some(e);
+                        break;
+                    }
+                }
+                actions.pop();
+            }
+            if !reversible {
+                inverse.clear();
+            }
+            (actions, inverse, error, reversible)
         });
         cx.spawn_in(window,async move|view,cx|{let(remaining,inverse,error,reversible)=job.await;let _=view.update(cx,|this,cx|{
             if !remaining.is_empty(){(if redo{&mut this.redo_stack}else{&mut this.undo_stack}).push(remaining);}
@@ -615,7 +710,8 @@ impl MainWindow {
             let message=error.unwrap_or_else(||if !reversible{"Undo complete. Redo is unavailable for Trash restores or overwritten targets.".into()}else if redo{"Redo complete".into()}else{"Undo complete".into()});
             this.activity.push(message.clone());if this.activity.len()>200{this.activity.remove(0);}
             if let Some(op)=&mut this.operation{op.busy=false;op.message=Some(message);}this.power_rows_refresh();this.refresh(cx);cx.notify();
-        });}).detach();cx.notify();
+        });}).detach();
+        cx.notify();
     }
 
     pub(super) fn run_desktop_job(
@@ -656,7 +752,10 @@ impl MainWindow {
                     }
                     Err(error) => error,
                 };
-                this.activity.push(message.clone());if this.activity.len()>200{this.activity.remove(0);}
+                this.activity.push(message.clone());
+                if this.activity.len() > 200 {
+                    this.activity.remove(0);
+                }
                 if let Some(op) = &mut this.operation {
                     op.busy = false;
                     op.message = Some(message);
@@ -774,8 +873,8 @@ impl MainWindow {
                             if path.starts_with(&trash_files)
                                 && let Some(name) = path.file_name()
                             {
-                                let info =
-                                    trash_info.join(format!("{}.trashinfo", name.to_string_lossy()));
+                                let info = trash_info
+                                    .join(format!("{}.trashinfo", name.to_string_lossy()));
                                 if info.exists() {
                                     std::fs::remove_file(info).map_err(|e| e.to_string())?;
                                 }
@@ -1014,9 +1113,15 @@ impl MainWindow {
             let origins = task.await;
             let _ = view.update(cx, |this, cx| {
                 if this.in_trash() {
-                    let origins: Vec<(PathBuf,PathBuf,String)>=origins;
-                    this.comfort.trash_dates=origins.iter().map(|(path,_,date)|(path.clone(),date.clone())).collect();
-                    this.trash_origins=origins.into_iter().map(|(path,original,_)|(path,original)).collect();
+                    let origins: Vec<(PathBuf, PathBuf, String)> = origins;
+                    this.comfort.trash_dates = origins
+                        .iter()
+                        .map(|(path, _, date)| (path.clone(), date.clone()))
+                        .collect();
+                    this.trash_origins = origins
+                        .into_iter()
+                        .map(|(path, original, _)| (path, original))
+                        .collect();
                     cx.notify();
                 }
             });
@@ -1057,7 +1162,12 @@ impl MainWindow {
     pub(super) fn render_devices(&self, theme: &theme::ThemeColors, cx: &mut Context<Self>) -> Div {
         let mut system_items = vec![("loc-root", "File System", "hard-drive", PathBuf::from("/"))];
         if let Some(data_dir) = dirs::data_local_dir() {
-            system_items.push(("place-trash", "Trash", "trash", data_dir.join("Trash/files")));
+            system_items.push((
+                "place-trash",
+                "Trash",
+                "trash",
+                data_dir.join("Trash/files"),
+            ));
         }
         let hidden_count = self
             .drives
@@ -1104,8 +1214,12 @@ impl MainWindow {
                                         } else {
                                             theme.text_muted
                                         })
-                                        .when(self.show_system_drives, |d| d.bg(theme.sidebar_selected))
-                                        .hover(|s| s.bg(theme.sidebar_hover).text_color(theme.text_primary))
+                                        .when(self.show_system_drives, |d| {
+                                            d.bg(theme.sidebar_selected)
+                                        })
+                                        .hover(|s| {
+                                            s.bg(theme.sidebar_hover).text_color(theme.text_primary)
+                                        })
                                         .aria_label("Toggle hidden system volumes")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.show_system_drives = !this.show_system_drives;
@@ -1119,159 +1233,236 @@ impl MainWindow {
                                 )
                             })
                             .child(
-                                icon_button("refresh-devices", "rotate-cw", false, true)
+                                icon_button("refresh-devices", "rotate-cw", false, true, theme)
                                     .size(px(20.))
                                     .aria_label("Refresh drives")
                                     .on_click(cx.listener(|this, _, _, cx| this.load_drives(cx))),
                             ),
                     ),
             )
-            .children(system_items.into_iter().map(|(id, label, icon_name, path)| {
-                let is_active = self.current_path == path;
-                let target = path.clone();
-                let theme_selection = theme.selection;
-                let drop_accent = theme.accent;
-                let row = div().id(ElementId::from(id));
-                let row = if id == "place-trash" {
-                    row.drag_over::<DraggedFile>(move |style, _, _, _| style.bg(theme_selection).border_2().border_color(drop_accent))
-                        .drag_over::<gpui::ExternalPaths>(move |style, _, _, _| style.bg(theme_selection).border_2().border_color(drop_accent))
-                        .on_drop(cx.listener(|this, files: &gpui::ExternalPaths, window, cx| {
-                            this.confirm_trash_paths(files.paths().to_vec(), window, cx);
-                        }))
-                        .on_drop(cx.listener(|this, file: &DraggedFile, window, cx| {
-                            this.confirm_trash_paths(file.paths.borrow().iter().map(|(path, _)| path.clone()).collect(), window, cx);
-                        }))
-                } else {
-                    let element = Self::folder_drop_target(row, path.clone(), *theme, cx);
-                    Self::spring_open_folder(element, path, cx)
-                };
-                row.h(px(theme::SIDEBAR_ROW_HEIGHT))
-                    .px_2()
-                    .rounded(px(6.))
+            .child(
+                div()
+                    .relative()
                     .flex()
-                    .items_center()
-                    .gap_2()
-                    .cursor_pointer()
-                    .when(is_active, |d| d.bg(theme.sidebar_selected))
-                    .when(!is_active, |d| d.hover(|s| s.bg(theme.sidebar_hover)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.navigate_to(target.clone(), cx);
-                    }))
-                    .child(icon(icon_name, 14.).text_color(if is_active { theme.accent } else { theme.text_muted }))
-                    .child(
-                        div()
-                            .text_size(px(theme::TEXT_BODY))
-                            .text_color(if is_active { theme.accent } else { theme.text_primary })
-                            .font_weight(if is_active { gpui::FontWeight::MEDIUM } else { gpui::FontWeight::NORMAL })
-                            .child(label),
+                    .flex_col()
+                    .gap_0p5()
+                    .when_some(
+                        self.sidebar_hover
+                            .and_then(|(section, y)| (section == "loc").then_some(y)),
+                        |list, hover_y| {
+                            list.child(crate::ui::spring::sidebar_hover_pill(
+                                "loc-hover-pill",
+                                hover_y,
+                                theme,
+                            ))
+                        },
                     )
-            }))
-            .children(self.drives.iter().enumerate().filter(|(_, drive)| {
-                self.show_system_drives || !drive.is_system_partition()
-            }).map(|(index, drive)| {
-                let device = drive.name.clone();
-                let mount = drive.mount();
-                let target = mount.clone();
-                let can_unmount = drive.can_unmount();
-                let detail = if let Some((used, total)) = drive.usage {
-                    let free = total.saturating_sub(used);
-                    let pct = ((used as f64 / total.max(1) as f64) * 100.0).round() as u32;
-                    format!("{} free · {}%", crate::utils::format_size(free), pct)
-                } else {
-                    format!(
-                        "{} · {}",
-                        crate::utils::format_size(drive.size),
-                        if mount.is_some() {
-                            "Mounted"
+                    .children(
+                        system_items
+                            .into_iter()
+                            .map(|(id, label, icon_name, path)| {
+                                let is_active = self.current_path == path;
+                                let target = path.clone();
+                                let theme_selection = theme.selection;
+                                let drop_accent = theme.accent;
+                                let row = div().id(ElementId::from(id));
+                                let row = if id == "place-trash" {
+                                    row.drag_over::<DraggedFile>(move |style, _, _, _| {
+                                        style
+                                            .bg(theme_selection)
+                                            .border_2()
+                                            .border_color(drop_accent)
+                                    })
+                                    .drag_over::<gpui::ExternalPaths>(move |style, _, _, _| {
+                                        style
+                                            .bg(theme_selection)
+                                            .border_2()
+                                            .border_color(drop_accent)
+                                    })
+                                    .on_drop(cx.listener(
+                                        |this, files: &gpui::ExternalPaths, window, cx| {
+                                            this.confirm_trash_paths(
+                                                files.paths().to_vec(),
+                                                window,
+                                                cx,
+                                            );
+                                        },
+                                    ))
+                                    .on_drop(cx.listener(
+                                        |this, file: &DraggedFile, window, cx| {
+                                            this.confirm_trash_paths(
+                                                file.paths
+                                                    .borrow()
+                                                    .iter()
+                                                    .map(|(path, _)| path.clone())
+                                                    .collect(),
+                                                window,
+                                                cx,
+                                            );
+                                        },
+                                    ))
+                                } else {
+                                    let element =
+                                        Self::folder_drop_target(row, path.clone(), *theme, cx);
+                                    Self::spring_open_folder(element, path, cx)
+                                };
+                                let loc_hover_y = (id == "place-trash") as usize as f32
+                                    * (theme::SIDEBAR_ROW_HEIGHT + 2.);
+                                row.h(px(theme::SIDEBAR_ROW_HEIGHT))
+                                    .px_2()
+                                    .rounded(px(6.))
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .cursor_pointer()
+                                    .when(is_active, |d| d.bg(theme.sidebar_selected))
+                                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                        if *hovered {
+                                            this.sidebar_hover = Some(("loc", loc_hover_y));
+                                            cx.notify();
+                                        } else if this.sidebar_hover == Some(("loc", loc_hover_y)) {
+                                            this.sidebar_hover = None;
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.navigate_to(target.clone(), cx);
+                                    }))
+                                    .child(icon(icon_name, 14.).text_color(if is_active {
+                                        theme.accent
+                                    } else {
+                                        theme.text_muted
+                                    }))
+                                    .child(
+                                        div()
+                                            .text_size(px(theme::TEXT_BODY))
+                                            .text_color(if is_active {
+                                                theme.accent
+                                            } else {
+                                                theme.text_primary
+                                            })
+                                            .font_weight(if is_active {
+                                                gpui::FontWeight::MEDIUM
+                                            } else {
+                                                gpui::FontWeight::NORMAL
+                                            })
+                                            .child(label),
+                                    )
+                            }),
+                    ),
+            )
+            .children(
+                self.drives
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, drive)| self.show_system_drives || !drive.is_system_partition())
+                    .map(|(index, drive)| {
+                        let device = drive.name.clone();
+                        let mount = drive.mount();
+                        let target = mount.clone();
+                        let can_unmount = drive.can_unmount();
+                        let detail = if let Some((used, total)) = drive.usage {
+                            let free = total.saturating_sub(used);
+                            let pct = ((used as f64 / total.max(1) as f64) * 100.0).round() as u32;
+                            format!("{} free · {}%", crate::utils::format_size(free), pct)
                         } else {
-                            "Not mounted"
-                        }
-                    )
-                };
-                let eject_device = device.clone();
-                let label = drive.title();
-                let row = div()
-                    .id(("drive", index))
-                    .px_2()
-                    .h(px(46.))
-                    .rounded(px(6.))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.sidebar_hover))
-                    .child(icon("hard-drive", 14.).text_color(theme.text_muted))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(12.))
-                            .text_color(theme.text_primary)
+                            format!(
+                                "{} · {}",
+                                crate::utils::format_size(drive.size),
+                                if mount.is_some() {
+                                    "Mounted"
+                                } else {
+                                    "Not mounted"
+                                }
+                            )
+                        };
+                        let eject_device = device.clone();
+                        let label = drive.title();
+                        let row = div()
+                            .id(("drive", index))
+                            .px_2()
+                            .h(px(46.))
+                            .rounded(px(6.))
                             .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(label)
+                            .items_center()
+                            .gap_2()
+                            .cursor_pointer()
+                            .hover(|style| style.bg(theme.sidebar_hover))
+                            .child(icon("hard-drive", 14.).text_color(theme.text_muted))
                             .child(
                                 div()
-                                    .text_size(px(10.))
-                                    .text_color(theme.text_muted)
-                                    .child(detail),
-                            )
-                            .when_some(drive.usage, |col, (used, total)| {
-                                let ratio = (used as f32 / total.max(1) as f32).clamp(0.0, 1.0);
-                                col.child(
-                                    div()
-                                        .w_full()
-                                        .h(px(3.))
-                                        .rounded_full()
-                                        .bg(theme.text_faint.opacity(0.25))
-                                        .overflow_hidden()
-                                        .child(
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(theme::TEXT_BODY))
+                                    .text_color(theme.text_primary)
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(label)
+                                    .child(
+                                        div()
+                                            .text_size(px(theme::TEXT_CAPTION))
+                                            .text_color(theme.text_muted)
+                                            .child(detail),
+                                    )
+                                    .when_some(drive.usage, |col, (used, total)| {
+                                        let ratio =
+                                            (used as f32 / total.max(1) as f32).clamp(0.0, 1.0);
+                                        col.child(
                                             div()
-                                                .h_full()
-                                                .w(gpui::relative(ratio))
-                                                .bg(if ratio > 0.9 {
-                                                    gpui::rgb(0xff453a).into()
-                                                } else {
-                                                    theme.accent
-                                                }),
-                                        ),
+                                                .w_full()
+                                                .h(px(3.))
+                                                .rounded_full()
+                                                .bg(theme.text_faint.opacity(0.25))
+                                                .overflow_hidden()
+                                                .child(div().h_full().w(gpui::relative(ratio)).bg(
+                                                    if ratio > 0.9 {
+                                                        gpui::rgb(0xff453a).into()
+                                                    } else {
+                                                        theme.accent
+                                                    },
+                                                )),
+                                        )
+                                    }),
+                            )
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if let Some(path) = &mount {
+                                    this.navigate_to(path.clone(), cx);
+                                } else {
+                                    this.open_volume(device.clone(), window, cx);
+                                }
+                            }))
+                            .when(can_unmount, |row| {
+                                row.child(
+                                    icon_button(("unmount", index), "eject", false, true, theme).on_click(
+                                        cx.listener(move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            let eject_device = eject_device.clone();
+                                            this.run_desktop_job(
+                                                "Ejecting volume",
+                                                window,
+                                                cx,
+                                                move |cancel| {
+                                                    desktop::mount_drive(
+                                                        &eject_device,
+                                                        true,
+                                                        cancel,
+                                                    )?;
+                                                    Ok(Vec::new())
+                                                },
+                                            );
+                                        }),
+                                    ),
                                 )
-                            }),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(path) = &mount {
-                            this.navigate_to(path.clone(), cx);
+                            });
+                        if let Some(target) = target {
+                            Self::folder_drop_target(row, target, *theme, cx)
                         } else {
-                            this.open_volume(device.clone(), window, cx);
+                            row
                         }
-                    }))
-                    .when(can_unmount, |row| {
-                        row.child(
-                            icon_button(("unmount", index), "eject", false, true).on_click(
-                                cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    let eject_device = eject_device.clone();
-                                    this.run_desktop_job(
-                                        "Ejecting volume",
-                                        window,
-                                        cx,
-                                        move |cancel| {
-                                            desktop::mount_drive(&eject_device, true, cancel)?;
-                                            Ok(Vec::new())
-                                        },
-                                    );
-                                }),
-                            ),
-                        )
-                    });
-                if let Some(target) = target {
-                    Self::folder_drop_target(row, target, *theme, cx)
-                } else {
-                    row
-                }
-            }))
+                    }),
+            )
             .children(self.network_mounts.iter().enumerate().map(|(index, path)| {
                 let target = path.clone();
                 Self::folder_drop_target(
@@ -1318,7 +1509,7 @@ impl MainWindow {
                     .cursor_pointer()
                     .hover(|style| style.bg(theme.sidebar_hover))
                     .text_size(px(theme::TEXT_BODY))
-                    .text_color(theme.text_muted)
+                    .text_color(theme.text_primary)
                     .child(icon("server", 14.).text_color(theme.text_muted))
                     .child("Connect to Server…")
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1419,8 +1610,8 @@ impl MainWindow {
                                                     op.cancel.store(true, Ordering::Relaxed);
                                                 } else {
                                                     this.operation = None;
-                                                    this.comfort.retry=None;
-                                                    this.comfort.halted=false;
+                                                    this.comfort.retry = None;
+                                                    this.comfort.halted = false;
                                                 }
                                             }
                                             cx.notify();
@@ -1581,7 +1772,7 @@ impl MainWindow {
                                         .child(preview.entry.name.clone()),
                                 )
                                 .child(
-                                    icon_button("close-quick-look", "cancel-01", false, true)
+                                    icon_button("close-quick-look", "cancel-01", false, true, theme)
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.quick_look = None;
                                             cx.notify();
@@ -1599,10 +1790,9 @@ impl MainWindow {
                         })
                         .children(if preview.entry.content_type.starts_with("video/") {
                             Some(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(theme.text_muted)
-                                    .child("Video frame preview · ←/→ switch file · Open File to play"),
+                                div().text_size(px(12.)).text_color(theme.text_muted).child(
+                                    "Video frame preview · ←/→ switch file · Open File to play",
+                                ),
                             )
                         } else if preview.entry.content_type == "application/pdf" {
                             Some(
@@ -1613,18 +1803,25 @@ impl MainWindow {
                                     .child(
                                         theme_button("pdf-prev", ButtonLook::Ghost, theme)
                                             .child("Prev Page")
-                                            .on_click(cx.listener(|this, _, _, cx| this.quick_look_page(-1, cx))),
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.quick_look_page(-1, cx)
+                                            })),
                                     )
                                     .child(
                                         div()
                                             .text_size(px(12.))
                                             .text_color(theme.text_muted)
-                                            .child(format!("PDF · Page {} · ←/→ switch file", preview.page)),
+                                            .child(format!(
+                                                "PDF · Page {} · ←/→ switch file",
+                                                preview.page
+                                            )),
                                     )
                                     .child(
                                         theme_button("pdf-next", ButtonLook::Ghost, theme)
                                             .child("Next Page")
-                                            .on_click(cx.listener(|this, _, _, cx| this.quick_look_page(1, cx))),
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.quick_look_page(1, cx)
+                                            })),
                                     ),
                             )
                         } else {
@@ -1643,18 +1840,24 @@ impl MainWindow {
                                 .child(
                                     theme_button("ql-prev-file", ButtonLook::Ghost, theme)
                                         .child("← Previous")
-                                        .on_click(cx.listener(|this, _, _, cx| this.step_quick_look(-1, cx))),
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.step_quick_look(-1, cx)
+                                        })),
                                 )
                                 .child(
                                     theme_button("ql-next-file", ButtonLook::Ghost, theme)
                                         .child("Next →")
-                                        .on_click(cx.listener(|this, _, _, cx| this.step_quick_look(1, cx))),
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.step_quick_look(1, cx)
+                                        })),
                                 )
                                 .child(div().flex_1())
                                 .child(
                                     theme_button("open-preview-file", ButtonLook::Secondary, theme)
                                         .child("Open File")
-                                        .on_click(move |_, _, _| open_path(&path)),
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.open_path_with_status(&path, cx);
+                                        })),
                                 ),
                         ),
                 ),

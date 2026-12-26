@@ -937,7 +937,7 @@ impl MainWindow {
                 .left(px(f32::from(bounds.left())
                     .min((self.window_size.0 as f32 - 232.).max(8.))
                     .max(8.)))
-                .top(bounds.bottom() + px(4.))
+                .top(bounds.bottom() + px(10.))
                 .w(bounds
                     .size
                     .width
@@ -946,18 +946,18 @@ impl MainWindow {
                 .max_w_full()
                 .max_h(px((self.window_size.1 as f32
                     - f32::from(bounds.bottom())
-                    - 16.)
+                    - 22.)
                     .max(32.)))
                 .overflow_y_scroll()
                 .p_1()
-                .rounded(px(8.))
+                .rounded(px(10.))
                 .bg(Hsla {
                     a: 1.,
                     ..theme.card
                 })
                 .border_1()
                 .border_color(theme.surface_border)
-                .shadow(theme::floating_panel_shadows(theme))
+                .shadow(theme::popover_shadows(theme))
                 .children(self.completions.iter().enumerate().map(|(i, path)| {
                     let target = path.clone();
                     theme_button(("complete-path", i), ButtonLook::Ghost, theme)
@@ -965,7 +965,7 @@ impl MainWindow {
                         .h(px(32.))
                         .rounded(px(5.))
                         .justify_start()
-                        .child(icon("folder-01", 14.))
+                        .child(icon("folder-01", 14.).text_color(theme.text_muted))
                         .child(div().truncate().child(path.to_string_lossy().into_owned()))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.path_input_text = format!("{}/", target.display());
