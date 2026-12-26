@@ -144,14 +144,23 @@ impl FileEntry {
     pub fn guess_content_type(ext: &str) -> &'static str {
         match ext.to_lowercase().as_str() {
             "png" => "image/png",
-            "jpg" | "jpeg" => "image/jpeg",
+            "jpg" | "jpeg" | "jfif" => "image/jpeg",
             "gif" => "image/gif",
             "webp" => "image/webp",
+            "avif" => "image/avif",
+            "heic" | "heif" => "image/heic",
+            "tif" | "tiff" => "image/tiff",
             "svg" => "image/svg+xml",
             "ico" | "bmp" => "image/x-icon",
-            "mp4" | "mkv" | "webm" | "avi" | "mov" => "video/mp4",
-            "mp3" | "flac" | "ogg" | "wav" | "m4a" => "audio/mpeg",
+            "mp4" | "mkv" | "webm" | "avi" | "mov" | "m4v" | "flv" | "wmv" | "mpg" | "mpeg"
+            | "3gp" => "video/mp4",
+            "mp3" | "flac" | "ogg" | "wav" | "m4a" | "aac" | "opus" | "wma" | "aiff" => {
+                "audio/mpeg"
+            }
             "pdf" => "application/pdf",
+            "doc" | "docx" | "odt" | "rtf" | "ods" | "odp" | "ppt" | "pptx" | "epub" => {
+                "application/vnd.document"
+            }
             "txt" | "rst" => "text/plain",
             "log" => "text/x-log",
             "md" | "markdown" => "text/markdown",
@@ -163,6 +172,8 @@ impl FileEntry {
             "py" => "text/x-python",
             "c" | "h" => "text/x-c",
             "cpp" | "hpp" | "cc" => "text/x-c++",
+            "go" | "java" | "kt" | "swift" | "rb" | "php" | "lua" | "zig" | "vue" | "svelte"
+            | "dart" | "scala" => "text/x-source",
             "js" | "mjs" | "ts" | "tsx" | "jsx" => "application/javascript",
             "css" | "scss" | "sass" | "less" => "text/css",
             "json" => "application/json",
@@ -170,7 +181,8 @@ impl FileEntry {
             "yaml" | "yml" => "application/yaml",
             "sql" | "sqlite" | "db" => "application/x-sqlite3",
             "zip" => "application/zip",
-            "tar" | "gz" | "xz" | "bz2" | "zst" | "7z" | "rar" => "application/x-archive",
+            "tar" | "gz" | "tgz" | "xz" | "txz" | "bz2" | "tbz2" | "zst" | "tzst" | "lz4"
+            | "lzma" | "7z" | "rar" => "application/x-archive",
             "apk" | "aab" => "application/vnd.android.package-archive",
             "deb" => "application/vnd.debian.binary-package",
             "rpm" => "application/x-rpm",
