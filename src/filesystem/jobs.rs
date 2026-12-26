@@ -322,20 +322,15 @@ fn wait_if_paused(cancel: &AtomicBool, paused: &AtomicBool) -> io::Result<()> {
 }
 
 pub fn run(plans: Vec<Transfer>, moving: bool, cancel: Arc<AtomicBool>, send: impl Fn(Event)) {
-    run_pausable(
-        plans,
-        moving,
-        cancel,
-        Arc::new(AtomicBool::new(false)),
-        send,
-    );
+    let paused = AtomicBool::new(false);
+    run_pausable(plans, moving, &cancel, &paused, send);
 }
 
 pub fn run_pausable(
     plans: Vec<Transfer>,
     moving: bool,
-    cancel: Arc<AtomicBool>,
-    paused: Arc<AtomicBool>,
+    cancel: &AtomicBool,
+    paused: &AtomicBool,
     send: impl Fn(Event),
 ) {
     let mut total = 0u64;
@@ -344,7 +339,7 @@ pub fn run_pausable(
         if plan.collision != Collision::Skip {
             let mut size = 0u64;
             let _ = walk(&plan.source, &mut |_, meta| {
-                cancelled(&cancel)?;
+                cancelled(cancel)?;
                 if meta.is_file() {
                     size = size.saturating_add(meta.len());
                 }
@@ -359,8 +354,8 @@ pub fn run_pausable(
         total,
         items: 0,
         count: plans.len(),
-        cancel: &cancel,
-        paused: &paused,
+        cancel,
+        paused,
         send: &send,
         last: std::time::Instant::now(),
     };
@@ -376,7 +371,7 @@ pub fn run_pausable(
             progress.items += 1;
             continue;
         }
-        if wait_if_paused(&cancel, &paused).is_err() {
+        if wait_if_paused(cancel, paused).is_err() {
             failed.push(plan.source.clone());
             continue;
         }
@@ -411,7 +406,7 @@ pub fn run_pausable(
                     }
                 }
             }
-            cancelled(&cancel)?;
+            cancelled(cancel)?;
             let mut backup = None;
             if plan.target.symlink_metadata().is_ok() && plan.collision == Collision::Replace {
                 let dir = tempfile::tempdir_in(parent)?;
@@ -837,104 +832,139 @@ mod tests {
 }
 
 /// Reverse a supported operation and return its inverse for session-local redo.
-pub fn undo_reversible(action:&Undo,cancel:&AtomicBool)->Result<Option<Undo>,String>{
-    let reversible=action.backup.is_none()&&action.trash_info.is_none();
-    undo(action,cancel)?;
-    if reversible {record_move(action.to.clone(),action.from.clone()).map(Some).map_err(|e|e.to_string())} else {Ok(None)}
+pub fn undo_reversible(action: &Undo, cancel: &AtomicBool) -> Result<Option<Undo>, String> {
+    let reversible = action.backup.is_none() && action.trash_info.is_none();
+    undo(action, cancel)?;
+    if reversible {
+        record_move(action.to.clone(), action.from.clone())
+            .map(Some)
+            .map_err(|e| e.to_string())
+    } else {
+        Ok(None)
+    }
 }
 
-#[cfg(test)] mod redo_tests {
- use super::*;
- #[test] fn reverse_moves_round_trip_and_preserve_collision_checks(){
-  let t=tempfile::tempdir().unwrap();let a=t.path().join("a");let b=t.path().join("b");fs::write(&b,"data").unwrap();let undo=record_move(a.clone(),b.clone()).unwrap();let redo=undo_reversible(&undo,&AtomicBool::new(false)).unwrap().unwrap();assert!(a.exists()&&!b.exists());let undo=undo_reversible(&redo,&AtomicBool::new(false)).unwrap().unwrap();assert!(b.exists()&&!a.exists());fs::write(&a,"occupied").unwrap();assert!(undo_reversible(&undo,&AtomicBool::new(false)).is_err());assert_eq!(fs::read_to_string(a).unwrap(),"occupied");assert_eq!(fs::read_to_string(b).unwrap(),"data");
- }
+#[cfg(test)]
+mod redo_tests {
+    use super::*;
+    #[test]
+    fn reverse_moves_round_trip_and_preserve_collision_checks() {
+        let t = tempfile::tempdir().unwrap();
+        let a = t.path().join("a");
+        let b = t.path().join("b");
+        fs::write(&b, "data").unwrap();
+        let undo = record_move(a.clone(), b.clone()).unwrap();
+        let redo = undo_reversible(&undo, &AtomicBool::new(false))
+            .unwrap()
+            .unwrap();
+        assert!(a.exists() && !b.exists());
+        let undo = undo_reversible(&redo, &AtomicBool::new(false))
+            .unwrap()
+            .unwrap();
+        assert!(b.exists() && !a.exists());
+        fs::write(&a, "occupied").unwrap();
+        assert!(undo_reversible(&undo, &AtomicBool::new(false)).is_err());
+        assert_eq!(fs::read_to_string(a).unwrap(), "occupied");
+        assert_eq!(fs::read_to_string(b).unwrap(), "data");
+    }
 
- #[test]
- fn replace_move_tracks_backup_bytes_and_size_cap_stops_early() {
-  let root = tempfile::tempdir().unwrap();
-  let source = root.path().join("src.txt");
-  let target = root.path().join("dst.txt");
-  fs::write(&source, b"new").unwrap();
-  fs::write(&target, b"old bytes").unwrap();
-  let events = std::cell::RefCell::new(Vec::new());
-  run(
-   vec![Transfer {
-    source,
-    target,
-    collision: Collision::Replace,
-   }],
-   true,
-   Arc::new(AtomicBool::new(false)),
-   |event| events.borrow_mut().push(event),
-  );
-  let Event::Done { undo, errors, .. } = events.into_inner().pop().unwrap() else { panic!() };
-  assert!(errors.is_empty());
-  assert_eq!(undo.len(), 1);
-  assert_eq!(undo[0].backup_bytes(), 9);
+    #[test]
+    fn replace_move_tracks_backup_bytes_and_size_cap_stops_early() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("src.txt");
+        let target = root.path().join("dst.txt");
+        fs::write(&source, b"new").unwrap();
+        fs::write(&target, b"old bytes").unwrap();
+        let events = std::cell::RefCell::new(Vec::new());
+        run(
+            vec![Transfer {
+                source,
+                target,
+                collision: Collision::Replace,
+            }],
+            true,
+            Arc::new(AtomicBool::new(false)),
+            |event| events.borrow_mut().push(event),
+        );
+        let Event::Done { undo, errors, .. } = events.into_inner().pop().unwrap() else {
+            panic!()
+        };
+        assert!(errors.is_empty());
+        assert_eq!(undo.len(), 1);
+        assert_eq!(undo[0].backup_bytes(), 9);
 
-  let dir = root.path().join("tree");
-  fs::create_dir(&dir).unwrap();
-  fs::write(dir.join("a"), vec![0u8; 64]).unwrap();
-  fs::write(dir.join("b"), vec![0u8; 64]).unwrap();
-  assert!(path_size_capped(&dir, 32) > 32);
-  assert_eq!(path_size_capped(&dir, 256), 128);
- }
+        let dir = root.path().join("tree");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("a"), vec![0u8; 64]).unwrap();
+        fs::write(dir.join("b"), vec![0u8; 64]).unwrap();
+        assert!(path_size_capped(&dir, 32) > 32);
+        assert_eq!(path_size_capped(&dir, 256), 128);
+    }
 
- #[test]
- fn trash_and_restore_handle_encoding_collisions_occupied_target_and_rollback() {
-  if std::env::var_os("SHARK_TRASH_TEST_CHILD").is_none() {
-   let data_home = tempfile::tempdir().unwrap();
-   let status = std::process::Command::new(std::env::current_exe().unwrap())
+    #[test]
+    fn trash_and_restore_handle_encoding_collisions_occupied_target_and_rollback() {
+        if std::env::var_os("SHARK_TRASH_TEST_CHILD").is_none() {
+            let data_home = tempfile::tempdir().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
     .args(["--exact", "filesystem::jobs::redo_tests::trash_and_restore_handle_encoding_collisions_occupied_target_and_rollback"])
     .env("XDG_DATA_HOME", data_home.path())
     .env("SHARK_TRASH_TEST_CHILD", "1")
     .status()
     .unwrap();
-   assert!(status.success());
-   return;
-  }
+            assert!(status.success());
+            return;
+        }
 
-  let root = tempfile::tempdir().unwrap();
-  let folder = root.path().join("my files");
-  fs::create_dir(&folder).unwrap();
-  let file_a = folder.join("note.txt");
-  fs::write(&file_a, b"first").unwrap();
-  let cancel = AtomicBool::new(false);
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("my files");
+        fs::create_dir(&folder).unwrap();
+        let file_a = folder.join("note.txt");
+        fs::write(&file_a, b"first").unwrap();
+        let cancel = AtomicBool::new(false);
 
-  // First trash writes percent-encoded Path= and DeletionDate=.
-  let actions = trash(&[file_a.clone()], &cancel).unwrap();
-  assert!(!file_a.exists());
-  let trashed_a = actions[0].to.clone();
-  let info_a = actions[0].trash_info.clone().unwrap();
-  let info_text = fs::read_to_string(&info_a).unwrap();
-  assert!(info_text.contains("my%20files/note.txt"));
-  assert_eq!(original_path(&trashed_a).unwrap(), file_a.canonicalize().unwrap_or(file_a.clone()));
+        // First trash writes percent-encoded Path= and DeletionDate=.
+        let actions = trash(&[file_a.clone()], &cancel).unwrap();
+        assert!(!file_a.exists());
+        let trashed_a = actions[0].to.clone();
+        let info_a = actions[0].trash_info.clone().unwrap();
+        let info_text = fs::read_to_string(&info_a).unwrap();
+        assert!(info_text.contains("my%20files/note.txt"));
+        assert_eq!(
+            original_path(&trashed_a).unwrap(),
+            file_a.canonicalize().unwrap_or(file_a.clone())
+        );
 
-  // Collision numbering keeps both trashed copies.
-  fs::write(&file_a, b"second").unwrap();
-  let actions2 = trash(&[file_a.clone()], &cancel).unwrap();
-  let trashed_b = actions2[0].to.clone();
-  assert_ne!(trashed_a, trashed_b);
-  assert!(trashed_b.file_name().unwrap().to_string_lossy().ends_with(".1"));
+        // Collision numbering keeps both trashed copies.
+        fs::write(&file_a, b"second").unwrap();
+        let actions2 = trash(&[file_a.clone()], &cancel).unwrap();
+        let trashed_b = actions2[0].to.clone();
+        assert_ne!(trashed_a, trashed_b);
+        assert!(
+            trashed_b
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .ends_with(".1")
+        );
 
-  // Rollback when a later item fails leaves earlier files untouched with no leftover .trashinfo.
-  let good = folder.join("good.txt");
-  fs::write(&good, b"stay").unwrap();
-  let missing = folder.join("missing.txt");
-  assert!(trash(&[good.clone(), missing], &cancel).is_err());
-  assert_eq!(fs::read(&good).unwrap(), b"stay");
-  assert!(!trash_root().join("info/good.txt.trashinfo").exists());
+        // Rollback when a later item fails leaves earlier files untouched with no leftover .trashinfo.
+        let good = folder.join("good.txt");
+        fs::write(&good, b"stay").unwrap();
+        let missing = folder.join("missing.txt");
+        assert!(trash(&[good.clone(), missing], &cancel).is_err());
+        assert_eq!(fs::read(&good).unwrap(), b"stay");
+        assert!(!trash_root().join("info/good.txt.trashinfo").exists());
 
-  // Restore refuses an occupied destination and succeeds once free.
-  fs::write(&file_a, b"occupied").unwrap();
-  assert!(restore(&trashed_a, &cancel).is_err());
-  assert_eq!(fs::read(&file_a).unwrap(), b"occupied");
-  assert!(trashed_a.exists());
+        // Restore refuses an occupied destination and succeeds once free.
+        fs::write(&file_a, b"occupied").unwrap();
+        assert!(restore(&trashed_a, &cancel).is_err());
+        assert_eq!(fs::read(&file_a).unwrap(), b"occupied");
+        assert!(trashed_a.exists());
 
-  fs::remove_file(&file_a).unwrap();
-  restore(&trashed_a, &cancel).unwrap();
-  assert_eq!(fs::read(&file_a).unwrap(), b"first");
-  assert!(!trashed_a.exists());
-  assert!(!info_a.exists());
- }
+        fs::remove_file(&file_a).unwrap();
+        restore(&trashed_a, &cancel).unwrap();
+        assert_eq!(fs::read(&file_a).unwrap(), b"first");
+        assert!(!trashed_a.exists());
+        assert!(!info_a.exists());
+    }
 }

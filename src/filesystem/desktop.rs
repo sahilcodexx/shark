@@ -10,7 +10,7 @@ use std::{
 };
 
 pub fn command(command: Command, cancel: &AtomicBool) -> Result<(), String> {
-    run_command(command, None, cancel, None, None)
+    run_command(command, None, cancel, None, None, None)
 }
 
 pub(crate) fn command_with_timeout(
@@ -18,7 +18,7 @@ pub(crate) fn command_with_timeout(
     cancel: &AtomicBool,
     timeout: Duration,
 ) -> Result<(), String> {
-    run_command(command, None, cancel, Some(timeout), None)
+    run_command(command, None, cancel, Some(timeout), None, None)
 }
 
 fn run_command(
@@ -27,6 +27,7 @@ fn run_command(
     cancel: &AtomicBool,
     timeout: Option<Duration>,
     output: Option<&fs::File>,
+    max_output_bytes: Option<u64>,
 ) -> Result<(), String> {
     let error_file = tempfile::tempfile().map_err(|e| e.to_string())?;
     let mut child = command
@@ -50,11 +51,9 @@ fn run_command(
     }
     let started = std::time::Instant::now();
     loop {
-        if output.is_some_and(|file| {
-            file.metadata()
-                .map(|m| m.len() > 16 * 1024 * 1024)
-                .unwrap_or(true)
-        }) {
+        if let (Some(file), Some(limit)) = (output, max_output_bytes)
+            && file.metadata().map(|m| m.len() > limit).unwrap_or(true)
+        {
             let _ = child.kill();
             let _ = child.wait();
             return Err("Archive listing exceeds the 16 MiB preview limit".into());
@@ -104,6 +103,7 @@ pub fn archive_members(path: &Path, cancel: &AtomicBool) -> Result<Vec<ArchiveMe
         cancel,
         Some(Duration::from_secs(60)),
         Some(&output),
+        Some(16 * 1024 * 1024),
     )?;
     output.rewind().map_err(|e| e.to_string())?;
     let mut bytes = Vec::new();
@@ -157,8 +157,8 @@ pub fn is_archive_path(path: &Path, content_type: &str) -> bool {
     content_type.contains("archive")
         || content_type.contains("zip")
         || [
-            ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2", ".tar.zst", ".tzst",
-            ".tar", ".7z", ".rar", ".gz", ".xz", ".zst",
+            ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2", ".tar.zst", ".tzst", ".tar",
+            ".7z", ".rar", ".gz", ".xz", ".zst",
         ]
         .iter()
         .any(|suffix| lower.ends_with(suffix))
@@ -249,7 +249,14 @@ pub fn archive(
             let file = fs::File::create(&output_path).map_err(|e| e.to_string())?;
             let mut cmd = Command::new(tool);
             cmd.args(["-dc", "--"]).arg(&paths[0]);
-            run_command(cmd, None, cancel, Some(Duration::from_secs(60)), Some(&file))?;
+            run_command(
+                cmd,
+                None,
+                cancel,
+                Some(Duration::from_secs(60)),
+                Some(&file),
+                None,
+            )?;
             output_path
         } else {
             let output = stage.path().join("contents");
@@ -413,7 +420,7 @@ pub fn mount_drive(device: &str, unmount: bool, cancel: &AtomicBool) -> Result<(
     cmd.arg(if unmount { "unmount" } else { "mount" })
         .arg("-b")
         .arg(device);
-    run_command(cmd, None, cancel, Some(Duration::from_secs(60)), None)
+    run_command(cmd, None, cancel, Some(Duration::from_secs(60)), None, None)
 }
 
 pub fn open_drive(device: &str, cancel: &AtomicBool) -> Result<PathBuf, String> {
@@ -475,7 +482,14 @@ pub fn connect(uri: &str, password: &str, cancel: &AtomicBool) -> Result<(), Str
     };
     let mut cmd = Command::new("gio");
     cmd.env("LC_ALL", "C").args(["mount", uri]);
-    run_command(cmd, input, cancel, Some(Duration::from_secs(30)), None)
+    run_command(
+        cmd,
+        input,
+        cancel,
+        Some(Duration::from_secs(30)),
+        None,
+        None,
+    )
 }
 
 pub enum Preview {
@@ -660,12 +674,44 @@ mod tests {
 
     #[test]
     fn strip_archive_extension_handles_double_extensions() {
-        assert_eq!(strip_archive_extension(Path::new("backup.tar.gz")), "backup");
+        assert_eq!(
+            strip_archive_extension(Path::new("backup.tar.gz")),
+            "backup"
+        );
         assert_eq!(strip_archive_extension(Path::new("src.tar.zst")), "src");
         assert_eq!(strip_archive_extension(Path::new("notes.tgz")), "notes");
         assert_eq!(strip_archive_extension(Path::new("archive.zip")), "archive");
-        assert!(is_archive_path(Path::new("x.tar.zst"), "application/octet-stream"));
-        assert!(is_archive_path(Path::new("x.rar"), "application/octet-stream"));
+        assert!(is_archive_path(
+            Path::new("x.tar.zst"),
+            "application/octet-stream"
+        ));
+        assert!(is_archive_path(
+            Path::new("x.rar"),
+            "application/octet-stream"
+        ));
+    }
+
+    #[test]
+    fn decompresses_gzip_files_larger_than_16_mib() {
+        use std::io::Write;
+        let temp = tempfile::tempdir().unwrap();
+        let raw = temp.path().join("large.bin");
+        let total_bytes: usize = 17 * 1024 * 1024;
+        {
+            let mut file = fs::File::create(&raw).unwrap();
+            let chunk = vec![0x5a_u8; 1024 * 1024];
+            for _ in 0..17 {
+                file.write_all(&chunk).unwrap();
+            }
+        }
+        let status = Command::new("gzip").arg("-1").arg(&raw).status().unwrap();
+        assert!(status.success());
+
+        let gz = temp.path().join("large.bin.gz");
+        assert!(gz.is_file());
+        let extracted = archive(&[gz], temp.path(), true, &AtomicBool::new(false)).unwrap();
+        assert_eq!(extracted, raw);
+        assert_eq!(extracted.metadata().unwrap().len(), total_bytes as u64);
     }
 }
 
@@ -701,6 +747,7 @@ mod volume_tests {
                 None,
                 &AtomicBool::new(false),
                 Some(Duration::from_millis(10)),
+                None,
                 None,
             )
             .unwrap_err()
@@ -763,7 +810,14 @@ fn capture_with_timeout(
 ) -> Result<Vec<u8>, String> {
     use std::io::Seek;
     let mut output = tempfile::tempfile().map_err(|e| e.to_string())?;
-    run_command(command, None, cancel, Some(timeout), Some(&output))?;
+    run_command(
+        command,
+        None,
+        cancel,
+        Some(timeout),
+        Some(&output),
+        Some(16 * 1024 * 1024),
+    )?;
     output.rewind().map_err(|e| e.to_string())?;
     let mut data = Vec::new();
     output

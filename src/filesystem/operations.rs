@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// Generate a unique destination path if a conflict exists (e.g. "report (1).pdf").
 pub fn get_unique_path(parent: &Path, name: &str) -> PathBuf {
     let target = parent.join(name);
-    if !target.exists() {
+    if target.symlink_metadata().is_err() {
         return target;
     }
 
@@ -21,7 +21,7 @@ pub fn get_unique_path(parent: &Path, name: &str) -> PathBuf {
             None => format!("{} ({})", stem, counter),
         };
         let candidate = parent.join(new_name);
-        if !candidate.exists() {
+        if candidate.symlink_metadata().is_err() {
             return candidate;
         }
         counter += 1;
@@ -29,10 +29,12 @@ pub fn get_unique_path(parent: &Path, name: &str) -> PathBuf {
 }
 
 /// Open a path with the desktop default application (xdg-open).
-pub fn open_path(path: &Path) {
+pub fn open_path(path: &Path) -> Result<(), String> {
     let _ = std::process::Command::new("xdg-open")
         .arg(path)
-        .spawn();
+        .spawn()
+        .map_err(|error| format!("Could not open {}: {error}", path.display()))?;
+    Ok(())
 }
 
 /// Sum the logical size of regular files without following symbolic links.
@@ -64,8 +66,11 @@ pub async fn open_file_with(path: &Path) -> Result<(), String> {
     if !path.is_file() {
         return Err("Select a regular file to open with another application.".into());
     }
-    let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK)
-        .open(path).map_err(|error| error.to_string())?;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|error| error.to_string())?;
     if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
         return Err("The selected item is no longer a regular file.".into());
     }
@@ -79,33 +84,39 @@ pub async fn open_file_with(path: &Path) -> Result<(), String> {
     }
 }
 
-/// Open path in terminal.
-pub fn open_in_terminal(path: &Path) {
-    let folder = if path.is_dir() { path } else { path.parent().unwrap_or(path) };
-    let _ = std::process::Command::new("xdg-terminal-exec")
-        .current_dir(folder)
-        .spawn()
-        .or_else(|_| {
-            let term = std::env::var("TERMINAL").unwrap_or_else(|_| "x-terminal-emulator".to_string());
-            std::process::Command::new(&term)
-                .current_dir(folder)
-                .spawn()
-        })
-        .or_else(|_| {
-            std::process::Command::new("alacritty")
-                .current_dir(folder)
-                .spawn()
-        })
-        .or_else(|_| {
-            std::process::Command::new("gnome-terminal")
-                .arg(format!("--working-directory={}", folder.display()))
-                .spawn()
-        })
-        .or_else(|_| {
-            std::process::Command::new("xterm")
-                .current_dir(folder)
-                .spawn()
-        });
+/// Open path in a desktop terminal.
+pub fn open_in_terminal(path: &Path) -> Result<(), String> {
+    let folder = if path.is_dir() {
+        path
+    } else {
+        path.parent().unwrap_or(path)
+    };
+    let configured =
+        std::env::var("TERMINAL").unwrap_or_else(|_| "x-terminal-emulator".to_string());
+    let candidates = vec![
+        ("xdg-terminal-exec", Vec::<String>::new()),
+        (configured.as_str(), Vec::new()),
+        ("alacritty", Vec::new()),
+        (
+            "gnome-terminal",
+            vec![format!("--working-directory={}", folder.display())],
+        ),
+        ("xterm", Vec::new()),
+    ];
+    let mut last_error = None;
+    for (program, args) in candidates {
+        let mut command = std::process::Command::new(program);
+        command.args(args).current_dir(folder);
+        match command.spawn() {
+            Ok(_) => return Ok(()),
+            Err(error) => last_error = Some(format!("{program}: {error}")),
+        }
+    }
+    Err(format!(
+        "Could not open a terminal in {} ({})",
+        folder.display(),
+        last_error.unwrap_or_else(|| "no terminal command found".into())
+    ))
 }
 
 /// Permanently delete files or directories without moving to trash.
@@ -133,7 +144,9 @@ pub fn rename_path(src: &Path, new_name: &str) -> Result<PathBuf, String> {
         return Err("Filename contains invalid characters".to_string());
     }
 
-    let parent = src.parent().ok_or_else(|| "Source has no parent".to_string())?;
+    let parent = src
+        .parent()
+        .ok_or_else(|| "Source has no parent".to_string())?;
     let dst = parent.join(new_name);
 
     if dst == src {
@@ -145,10 +158,19 @@ pub fn rename_path(src: &Path, new_name: &str) -> Result<PathBuf, String> {
     let target = std::ffi::CString::new(dst.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
     // Both C strings stay alive for the call. NOREPLACE also protects dangling symlinks.
     let result = unsafe {
-        libc::renameat2(libc::AT_FDCWD, source.as_ptr(), libc::AT_FDCWD, target.as_ptr(), libc::RENAME_NOREPLACE)
+        libc::renameat2(
+            libc::AT_FDCWD,
+            source.as_ptr(),
+            libc::AT_FDCWD,
+            target.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
     };
     if result != 0 {
-        return Err(format!("Rename failed: {}", std::io::Error::last_os_error()));
+        return Err(format!(
+            "Rename failed: {}",
+            std::io::Error::last_os_error()
+        ));
     }
     Ok(dst)
 }
@@ -158,15 +180,15 @@ pub fn create_folder(parent: &Path, name: &str) -> Result<PathBuf, String> {
     if name.trim().is_empty() {
         return Err("Folder name cannot be empty".to_string());
     }
-    if name.contains('/') || name.contains('\0') {
+    if matches!(name, "." | "..") || name.contains('/') || name.contains('\0') {
         return Err("Folder name contains invalid characters".to_string());
     }
 
     let target = parent.join(name);
-    if target.exists() {
+    if target.symlink_metadata().is_ok() {
         return Err(format!("A folder named '{}' already exists", name));
     }
 
-    std::fs::create_dir_all(&target).map_err(|e| format!("Failed to create folder: {}", e))?;
+    std::fs::create_dir(&target).map_err(|e| format!("Failed to create folder: {}", e))?;
     Ok(target)
 }

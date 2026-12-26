@@ -1,5 +1,5 @@
-use shark::filesystem::*;
 use shark::filesystem::operations::folder_size;
+use shark::filesystem::*;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -101,4 +101,47 @@ fn folder_size_counts_nested_files_without_following_links() {
     std::fs::write(child.join("two"), b"12345").unwrap();
     std::os::unix::fs::symlink(&temp.path, child.join("loop")).unwrap();
     assert_eq!(folder_size(&temp.path, &AtomicBool::new(false)).unwrap(), 8);
+}
+
+#[test]
+fn get_unique_path_avoids_broken_symlinks() {
+    let temp = TempTestDir::new("unique_broken_symlink");
+    std::os::unix::fs::symlink(temp.path.join("missing_target"), temp.path.join("link.txt"))
+        .unwrap();
+    std::os::unix::fs::symlink(
+        temp.path.join("missing_target_1"),
+        temp.path.join("link (1).txt"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(temp.path.join("missing_dir"), temp.path.join("folder")).unwrap();
+
+    assert_eq!(
+        get_unique_path(&temp.path, "link.txt"),
+        temp.path.join("link (2).txt")
+    );
+    assert_eq!(
+        get_unique_path(&temp.path, "folder"),
+        temp.path.join("folder (1)")
+    );
+}
+
+#[test]
+fn create_folder_rejects_broken_symlinks_special_names_and_missing_parent() {
+    let temp = TempTestDir::new("create_folder_edge");
+    let dangling = temp.path.join("dangling");
+    std::os::unix::fs::symlink(temp.path.join("missing"), &dangling).unwrap();
+
+    let err = create_folder(&temp.path, "dangling").unwrap_err();
+    assert!(err.contains("already exists"));
+    assert!(dangling.is_symlink());
+
+    assert!(create_folder(&temp.path, ".").is_err());
+    assert!(create_folder(&temp.path, "..").is_err());
+    assert!(create_folder(&temp.path, "   ").is_err());
+    assert!(create_folder(&temp.path, "a/b").is_err());
+    assert!(create_folder(&temp.path, "a\0b").is_err());
+
+    let missing_parent = temp.path.join("missing_parent");
+    assert!(create_folder(&missing_parent, "child").is_err());
+    assert!(!missing_parent.exists());
 }

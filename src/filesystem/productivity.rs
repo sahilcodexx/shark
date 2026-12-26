@@ -69,20 +69,27 @@ pub fn complete(text: &str, hidden: bool) -> Vec<PathBuf> {
                 .into_owned(),
         )
     };
+    let prefix_lower = prefix.to_lowercase();
     let mut paths = fs::read_dir(root)
         .into_iter()
         .flatten()
         .filter_map(Result::ok)
         .take(4096)
         .filter(|e| {
-            e.file_name().to_string_lossy().starts_with(&prefix)
-                && (hidden || !e.file_name().to_string_lossy().starts_with('.'))
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.to_lowercase().starts_with(&prefix_lower) && (hidden || !name.starts_with('.'))
         })
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .take(256)
         .map(|e| e.path())
         .collect::<Vec<_>>();
-    paths.sort();
+    paths.sort_by_key(|p| {
+        let name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        (!name.starts_with(&prefix), name.to_lowercase(), name)
+    });
     paths.truncate(8);
     paths
 }
