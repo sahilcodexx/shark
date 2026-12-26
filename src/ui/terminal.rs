@@ -4,8 +4,16 @@ use crate::ui::text_field::TextField;
 use std::io::{BufRead, BufReader};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
+use std::thread::JoinHandle;
 
 const MAX_LINES: usize = 500;
+const MAX_LINE_CHARS: usize = 4000;
+const MAX_LINE_BYTES: usize = MAX_LINE_CHARS * 4;
+
+struct RunningProcess {
+    pid: i32,
+    active: Arc<AtomicBool>,
+}
 
 pub(super) struct TerminalDrawer {
     pub open: bool,
@@ -16,7 +24,7 @@ pub(super) struct TerminalDrawer {
     input: TextField,
     history: Vec<String>,
     history_idx: Option<usize>,
-    running_pid: Option<i32>,
+    running: Option<RunningProcess>,
     scroll: gpui::ScrollHandle,
 }
 
@@ -31,19 +39,35 @@ impl Default for TerminalDrawer {
             input: TextField::new(""),
             history: Vec::new(),
             history_idx: None,
-            running_pid: None,
+            running: None,
             scroll: gpui::ScrollHandle::new(),
         }
     }
 }
 
+impl TerminalDrawer {
+    fn is_running(&self) -> bool {
+        self.running
+            .as_ref()
+            .is_some_and(|proc| proc.active.load(Ordering::Acquire))
+    }
+
+    fn stop(&mut self) -> bool {
+        if let Some(proc) = self.running.take()
+            && proc.active.swap(false, Ordering::AcqRel)
+        {
+            unsafe {
+                libc::kill(-proc.pid, libc::SIGTERM);
+            }
+            return true;
+        }
+        false
+    }
+}
+
 impl Drop for TerminalDrawer {
     fn drop(&mut self) {
-        if let Some(pid) = self.running_pid.take() {
-            unsafe {
-                libc::kill(-pid, libc::SIGTERM);
-            }
-        }
+        self.stop();
     }
 }
 
@@ -85,6 +109,143 @@ fn strip_ansi(input: &str) -> String {
     out
 }
 
+fn sanitize_terminal_line(line: &str) -> String {
+    let mut cleaned = strip_ansi(line);
+    if let Some((idx, _)) = cleaned.char_indices().nth(MAX_LINE_CHARS) {
+        cleaned.truncate(idx);
+        cleaned.push('…');
+    }
+    cleaned
+}
+
+fn bounded_terminal_line(bytes: &[u8], truncated: bool) -> String {
+    let mut line = sanitize_terminal_line(&String::from_utf8_lossy(bytes));
+    if truncated {
+        if let Some((index, _)) = line.char_indices().nth(MAX_LINE_CHARS - 1) {
+            line.truncate(index);
+        }
+        line.push('…');
+    }
+    line
+}
+
+fn forward_terminal_lines<R: BufRead>(
+    mut reader: R,
+    mut send_line: impl FnMut(String),
+) -> std::io::Result<()> {
+    let mut bytes = Vec::with_capacity(MAX_LINE_BYTES);
+    let mut truncated = false;
+    loop {
+        let (consumed, has_newline, eof) = {
+            let available = reader.fill_buf()?;
+            if available.is_empty() {
+                (0, false, true)
+            } else {
+                let newline = available.iter().position(|byte| *byte == b'\n');
+                let content_len = newline.unwrap_or(available.len());
+                let consumed = newline.map_or(content_len, |index| index + 1);
+                let retained = content_len.min(MAX_LINE_BYTES - bytes.len());
+                bytes.extend_from_slice(&available[..retained]);
+                truncated |= retained < content_len;
+                (consumed, newline.is_some(), false)
+            }
+        };
+
+        if eof {
+            if !bytes.is_empty() || truncated {
+                send_line(bounded_terminal_line(&bytes, truncated));
+            }
+            return Ok(());
+        }
+
+        reader.consume(consumed);
+        if has_newline {
+            send_line(bounded_terminal_line(&bytes, truncated));
+            bytes.clear();
+            truncated = false;
+        }
+    }
+}
+
+fn strip_matching_quotes(s: &str) -> &str {
+    if s.len() >= 2
+        && ((s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\'')))
+    {
+        &s[1..s.len() - 1]
+    } else {
+        s
+    }
+}
+
+fn resolve_cd_target(cwd: &Path, home: &Path, raw_arg: &str) -> PathBuf {
+    let arg = strip_matching_quotes(raw_arg.trim());
+    if arg.is_empty() || arg == "~" {
+        home.to_path_buf()
+    } else if let Some(rest) = arg.strip_prefix("~/") {
+        home.join(rest)
+    } else {
+        let p = PathBuf::from(arg);
+        if p.is_absolute() { p } else { cwd.join(p) }
+    }
+}
+
+fn spawn_terminal_process(
+    cmd: &str,
+    cwd: &Path,
+    tx: async_channel::Sender<Option<String>>,
+) -> std::io::Result<RunningProcess> {
+    let mut command = Command::new("sh");
+    command
+        .arg("-c")
+        .arg(cmd)
+        .current_dir(cwd)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0);
+
+    let mut child = command.spawn()?;
+    let pid = child.id() as i32;
+    let active = Arc::new(AtomicBool::new(true));
+
+    let out_handle: Option<JoinHandle<()>> = child.stdout.take().map(|stdout| {
+        let tx_out = tx.clone();
+        std::thread::spawn(move || {
+            let _ = forward_terminal_lines(BufReader::new(stdout), |line| {
+                let _ = tx_out.send_blocking(Some(line));
+            });
+        })
+    });
+    let err_handle: Option<JoinHandle<()>> = child.stderr.take().map(|stderr| {
+        let tx_err = tx.clone();
+        std::thread::spawn(move || {
+            let _ = forward_terminal_lines(BufReader::new(stderr), |line| {
+                let _ = tx_err.send_blocking(Some(line));
+            });
+        })
+    });
+
+    let wait_active = Arc::clone(&active);
+    std::thread::spawn(move || {
+        let status = child.wait();
+        wait_active.store(false, Ordering::Release);
+        if let Some(handle) = out_handle {
+            let _ = handle.join();
+        }
+        if let Some(handle) = err_handle {
+            let _ = handle.join();
+        }
+        if let Ok(status) = status
+            && !status.success()
+            && let Some(code) = status.code()
+        {
+            let _ = tx.send_blocking(Some(format!("[exit {code}]")));
+        }
+        let _ = tx.send_blocking(None);
+    });
+
+    Ok(RunningProcess { pid, active })
+}
+
 impl MainWindow {
     pub(super) fn toggle_terminal_drawer(&mut self, cx: &mut Context<Self>) {
         self.terminal.open = !self.terminal.open;
@@ -101,17 +262,14 @@ impl MainWindow {
     }
 
     pub(super) fn stop_terminal_command(&mut self, cx: &mut Context<Self>) {
-        if let Some(pid) = self.terminal.running_pid.take() {
-            unsafe {
-                libc::kill(-pid, libc::SIGTERM);
-            }
+        if self.terminal.stop() {
             self.push_terminal_line("^C".into());
             cx.notify();
         }
     }
 
     fn push_terminal_line(&mut self, line: String) {
-        self.terminal.lines.push(strip_ansi(&line));
+        self.terminal.lines.push(sanitize_terminal_line(&line));
         if self.terminal.lines.len() > MAX_LINES {
             let overflow = self.terminal.lines.len() - MAX_LINES;
             self.terminal.lines.drain(0..overflow);
@@ -139,19 +297,10 @@ impl MainWindow {
             return;
         }
         if cmd == "cd" || cmd.starts_with("cd ") {
-            let arg = cmd.strip_prefix("cd").unwrap_or("").trim();
-            let target = if arg.is_empty() || arg == "~" {
-                dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"))
-            } else if let Some(rest) = arg.strip_prefix("~/") {
-                dirs::home_dir().unwrap_or_else(|| PathBuf::from("/")).join(rest)
-            } else {
-                let p = PathBuf::from(arg);
-                if p.is_absolute() {
-                    p
-                } else {
-                    self.terminal.cwd.join(p)
-                }
-            };
+            let raw_arg = cmd.strip_prefix("cd").unwrap_or("");
+            let arg = strip_matching_quotes(raw_arg.trim());
+            let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+            let target = resolve_cd_target(&self.terminal.cwd, &home, raw_arg);
             match std::fs::canonicalize(&target) {
                 Ok(dir) if dir.is_dir() => {
                     self.terminal.cwd = dir.clone();
@@ -164,60 +313,26 @@ impl MainWindow {
             return;
         }
 
-        if self.terminal.running_pid.is_some() {
-            self.push_terminal_line("A command is already running. Press Ctrl+C or Stop first.".into());
+        if self.terminal.is_running() {
+            self.push_terminal_line(
+                "A command is already running. Press Ctrl+C or Stop first.".into(),
+            );
             cx.notify();
             return;
         }
 
         let cwd = self.terminal.cwd.clone();
         let (tx, rx) = async_channel::unbounded::<Option<String>>();
-        let mut command = Command::new("sh");
-        command
-            .arg("-c")
-            .arg(&cmd)
-            .current_dir(&cwd)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0);
-
-        let mut child = match command.spawn() {
-            Ok(child) => child,
+        let proc = match spawn_terminal_process(&cmd, &cwd, tx) {
+            Ok(proc) => proc,
             Err(err) => {
                 self.push_terminal_line(format!("Failed to start shell: {err}"));
                 cx.notify();
                 return;
             }
         };
-        let pid = child.id() as i32;
-        self.terminal.running_pid = Some(pid);
-
-        if let Some(stdout) = child.stdout.take() {
-            let tx_out = tx.clone();
-            std::thread::spawn(move || {
-                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                    let _ = tx_out.send_blocking(Some(line));
-                }
-            });
-        }
-        if let Some(stderr) = child.stderr.take() {
-            let tx_err = tx.clone();
-            std::thread::spawn(move || {
-                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                    let _ = tx_err.send_blocking(Some(line));
-                }
-            });
-        }
-        std::thread::spawn(move || {
-            let status = child.wait();
-            if let Ok(status) = status
-                && !status.success()
-                && let Some(code) = status.code()
-            {
-                let _ = tx.send_blocking(Some(format!("[exit {code}]")));
-            }
-            let _ = tx.send_blocking(None);
-        });
+        let active = Arc::clone(&proc.active);
+        self.terminal.running = Some(proc);
 
         cx.spawn(async move |view, cx| {
             while let Ok(msg) = rx.recv().await {
@@ -226,8 +341,13 @@ impl MainWindow {
                         match msg {
                             Some(line) => this.push_terminal_line(line),
                             None => {
-                                if this.terminal.running_pid == Some(pid) {
-                                    this.terminal.running_pid = None;
+                                if this
+                                    .terminal
+                                    .running
+                                    .as_ref()
+                                    .is_some_and(|r| Arc::ptr_eq(&r.active, &active))
+                                {
+                                    this.terminal.running = None;
                                 }
                                 this.refresh(cx);
                                 cx.notify();
@@ -247,7 +367,11 @@ impl MainWindow {
         cx.notify();
     }
 
-    pub(super) fn terminal_handle_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+    pub(super) fn terminal_handle_key(
+        &mut self,
+        ev: &KeyDownEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let key = ev.keystroke.key.as_str();
         let modifiers = ev.keystroke.modifiers;
         if key == "f4" {
@@ -262,7 +386,7 @@ impl MainWindow {
             cx.notify();
             return true;
         }
-        if modifiers.control && key == "c" && self.terminal.running_pid.is_some() {
+        if modifiers.control && key == "c" && self.terminal.is_running() {
             self.stop_terminal_command(cx);
             return true;
         }
@@ -334,7 +458,7 @@ impl MainWindow {
         if !self.terminal.open {
             return None;
         }
-        let running = self.terminal.running_pid.is_some();
+        let running = self.terminal.is_running();
         let bg = if theme.is_dark {
             gpui::rgba(0x111319e8)
         } else {
@@ -382,7 +506,10 @@ impl MainWindow {
                                         .truncate()
                                         .text_size(px(11.5))
                                         .text_color(theme.text_muted)
-                                        .child(format!("Terminal · {}", self.terminal.cwd.display())),
+                                        .child(format!(
+                                            "Terminal · {}",
+                                            self.terminal.cwd.display()
+                                        )),
                                 ),
                         )
                         .child(
@@ -427,7 +554,7 @@ impl MainWindow {
                                         })),
                                 )
                                 .child(
-                                    icon_button("term-close", "cancel-01", false, true)
+                                    icon_button("term-close", "cancel-01", false, true, theme)
                                         .size(px(22.))
                                         .aria_label("Close terminal drawer")
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -455,9 +582,9 @@ impl MainWindow {
                         .text_color(theme.text_primary)
                         .when(self.terminal.lines.is_empty(), |col| {
                             col.child(
-                                div()
-                                    .text_color(theme.text_muted)
-                                    .child("Type a command and press Enter. F4 toggles this drawer."),
+                                div().text_color(theme.text_muted).child(
+                                    "Type a command and press Enter. F4 toggles this drawer.",
+                                ),
                             )
                         })
                         .children(self.terminal.lines.iter().map(|line| {
@@ -487,11 +614,14 @@ impl MainWindow {
                         .font_family("monospace")
                         .child(div().text_size(px(12.)).text_color(theme.accent).child("$"))
                         .child(
-                            div().flex_1().min_w_0().child(
-                                self.terminal
-                                    .input
-                                    .render_contents("Run shell command…", 12., theme),
-                            ),
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(self.terminal.input.render_contents(
+                                    "Run shell command…",
+                                    12.,
+                                    theme,
+                                )),
                         ),
                 )
                 .with_animation(
@@ -510,10 +640,147 @@ impl MainWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::strip_ansi;
+    use super::{
+        MAX_LINE_BYTES, MAX_LINE_CHARS, RunningProcess, TerminalDrawer, forward_terminal_lines,
+        resolve_cd_target, sanitize_terminal_line, spawn_terminal_process, strip_ansi,
+        strip_matching_quotes,
+    };
+    use std::path::Path;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
 
     #[test]
     fn strips_ansi_color_codes() {
         assert_eq!(strip_ansi("\x1b[32mok\x1b[0m\r"), "ok");
+    }
+
+    #[test]
+    fn cd_strips_matching_quotes_and_resolves_targets() {
+        assert_eq!(strip_matching_quotes(r#""my dir""#), "my dir");
+        assert_eq!(strip_matching_quotes("'my dir'"), "my dir");
+        assert_eq!(strip_matching_quotes(r#""""#), "");
+        assert_eq!(strip_matching_quotes("''"), "");
+        assert_eq!(strip_matching_quotes(r#"""#), r#"""#);
+        assert_eq!(strip_matching_quotes("'"), "'");
+        assert_eq!(strip_matching_quotes(r#""unmatched"#), r#""unmatched"#);
+        assert_eq!(strip_matching_quotes("unmatched'"), "unmatched'");
+
+        let cwd = Path::new("/work");
+        let home = Path::new("/home/tester");
+        assert_eq!(resolve_cd_target(cwd, home, r#" "" "#), home);
+        assert_eq!(resolve_cd_target(cwd, home, " '' "), home);
+        assert_eq!(resolve_cd_target(cwd, home, r#" "~" "#), home);
+        assert_eq!(
+            resolve_cd_target(cwd, home, r#" "~/sub dir" "#),
+            home.join("sub dir")
+        );
+        assert_eq!(
+            resolve_cd_target(cwd, home, " '/abs/path with space' "),
+            Path::new("/abs/path with space")
+        );
+        assert_eq!(
+            resolve_cd_target(cwd, home, r#" "rel dir" "#),
+            cwd.join("rel dir")
+        );
+    }
+
+    #[test]
+    fn sanitize_terminal_line_truncates_utf8_safely_after_ansi_strip() {
+        let exact = format!("\x1b[32m{}\x1b[0m", "a".repeat(MAX_LINE_CHARS));
+        let cleaned_exact = sanitize_terminal_line(&exact);
+        assert_eq!(cleaned_exact.chars().count(), MAX_LINE_CHARS);
+        assert!(!cleaned_exact.ends_with('…'));
+
+        let over_ascii = "x".repeat(MAX_LINE_CHARS + 25);
+        let cleaned_ascii = sanitize_terminal_line(&over_ascii);
+        assert_eq!(cleaned_ascii.chars().count(), MAX_LINE_CHARS + 1);
+        assert!(cleaned_ascii.ends_with('…'));
+
+        let over_emoji = "🦀".repeat(MAX_LINE_CHARS + 10);
+        let cleaned_emoji = sanitize_terminal_line(&over_emoji);
+        assert_eq!(cleaned_emoji.chars().count(), MAX_LINE_CHARS + 1);
+        assert!(cleaned_emoji.ends_with('…'));
+        assert_eq!(
+            cleaned_emoji
+                .chars()
+                .take(MAX_LINE_CHARS)
+                .filter(|&c| c == '🦀')
+                .count(),
+            MAX_LINE_CHARS
+        );
+    }
+
+    #[test]
+    fn terminal_reader_bounds_unterminated_output_lines() {
+        let mut input = vec![b'x'; MAX_LINE_BYTES * 3];
+        input.extend_from_slice(b"\nnext\n");
+        let mut lines = Vec::new();
+
+        forward_terminal_lines(std::io::Cursor::new(input), |line| lines.push(line)).unwrap();
+
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].chars().count(), MAX_LINE_CHARS);
+        assert!(lines[0].ends_with('…'));
+        assert_eq!(lines[1], "next");
+    }
+
+    #[test]
+    fn stop_and_drop_skip_inactive_pid_and_stop_terminates_active_process() {
+        // Inactive process: stop() must NOT signal (using sentinel pid -1 would fail/misbehave if signaled).
+        let mut inactive = TerminalDrawer::default();
+        inactive.running = Some(RunningProcess {
+            pid: 999_999_999,
+            active: Arc::new(AtomicBool::new(false)),
+        });
+        assert!(!inactive.is_running());
+        assert!(!inactive.stop());
+        assert!(inactive.running.is_none());
+
+        // Active process: stop() clears active, stops child, and Drop on another drawer also cleans up.
+        let cwd = std::env::current_dir().unwrap();
+        let (tx, _rx) = async_channel::unbounded();
+        let proc = spawn_terminal_process("sleep 30", &cwd, tx).unwrap();
+        let active_flag = Arc::clone(&proc.active);
+        let mut drawer = TerminalDrawer::default();
+        drawer.running = Some(proc);
+        assert!(drawer.is_running());
+        assert!(drawer.stop());
+        assert!(!drawer.is_running());
+        assert!(!active_flag.load(Ordering::Acquire));
+        // Second stop / drop is a safe no-op.
+        assert!(!drawer.stop());
+    }
+
+    #[test]
+    fn fast_command_delivers_stdout_and_stderr_before_exit_and_none() {
+        let cwd = std::env::current_dir().unwrap();
+        for _ in 0..5 {
+            let (tx, rx) = async_channel::unbounded();
+            let proc = spawn_terminal_process(
+                "printf 'out-line\\n'; printf 'err-line\\n' >&2; exit 7",
+                &cwd,
+                tx,
+            )
+            .unwrap();
+            let active = Arc::clone(&proc.active);
+
+            let mut received = Vec::new();
+            while let Ok(Some(line)) = rx.recv_blocking() {
+                received.push(line);
+            }
+            // Wait thread clears `active` before joining readers and sending `None`.
+            assert!(!active.load(Ordering::Acquire));
+            assert!(
+                received.iter().any(|l| l == "out-line"),
+                "missing stdout in {received:?}"
+            );
+            assert!(
+                received.iter().any(|l| l == "err-line"),
+                "missing stderr in {received:?}"
+            );
+            assert_eq!(received.last().map(String::as_str), Some("[exit 7]"));
+        }
     }
 }
