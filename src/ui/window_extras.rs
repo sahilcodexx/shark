@@ -303,7 +303,13 @@ impl MainWindow {
             + usize::from(has_clip)
             + usize::from(can_style_folder)
             - usize::from(in_trash);
-        let height = px(rows as f32 * 32. + 10.);
+        let sep = || div().h(px(1.)).my_1().mx_1().bg(theme.surface_border);
+        let menu_left = if position.x + width + px(8.) > viewport.width {
+            (position.x - width).max(px(8.))
+        } else {
+            position.x.max(px(8.))
+        };
+        let height = px(rows as f32 * 32. + 36.);
 
         Some(
             div()
@@ -316,11 +322,7 @@ impl MainWindow {
                         .id("file-context-menu")
                         .absolute()
                         .occlude()
-                        .left(
-                            position
-                                .x
-                                .min((viewport.width - width - px(8.)).max(px(0.))),
-                        )
+                        .left(menu_left)
                         .w(width)
                         .max_h((viewport.height - px(16.)).max(px(30.)))
                         .overflow_y_scroll()
@@ -332,22 +334,13 @@ impl MainWindow {
                             a: 1.,
                             ..theme.card
                         })
-                        .shadow(theme::floating_panel_shadows(&theme))
+                        .shadow(theme::popover_shadows(&theme))
                         .text_size(px(13.))
                         .text_color(theme.text_primary)
                         .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                             this.context_menu = None;
                             cx.notify();
                         }))
-                        .when(!in_trash, |menu| {
-                            menu.child(
-                                item("file-menu-new-file", "New File…", "nav-documents").on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.open_power(PowerKind::NewFile, cx)
-                                    }),
-                                ),
-                            )
-                        })
                         .child(item("file-menu-copy", "Copy", "copy").on_click(cx.listener(
                             |this, _, _, cx| {
                                 this.context_menu = None;
@@ -388,13 +381,78 @@ impl MainWindow {
                                 ),
                             )
                         })
+                        .child(sep())
                         .when(can_style_folder, |menu| {
+                            let color_path = path.clone();
+                            let active_color = self
+                                .productivity
+                                .folders
+                                .get(path)
+                                .map(|s| s.color.as_str())
+                                .unwrap_or("blue");
                             menu.child(
-                                item("file-menu-folder-style", "Folder Appearance…", "palette")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.context_menu = None;
-                                        this.open_power(PowerKind::Folder, cx);
-                                    })),
+                                div()
+                                    .id("file-menu-folder-colors")
+                                    .h(px(34.))
+                                    .px_2()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                theme::icon("palette", 14.)
+                                                    .text_color(theme.text_muted),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(theme::TEXT_BODY))
+                                                    .text_color(theme.text_primary)
+                                                    .child("Folder Color"),
+                                            ),
+                                    )
+                                    .child(
+                                        div().flex().items_center().gap_1p5().children(
+                                            Self::FOLDER_COLORS.into_iter().map(
+                                                |(name, hex, _)| {
+                                                    let is_active =
+                                                        active_color.eq_ignore_ascii_case(name);
+                                                    let p = color_path.clone();
+                                                    div()
+                                                        .id(("fcolor", hex))
+                                                        .role(Role::Button)
+                                                        .aria_label(format!(
+                                                            "Set folder color to {name}"
+                                                        ))
+                                                        .size(px(16.))
+                                                        .rounded_full()
+                                                        .cursor_pointer()
+                                                        .bg(gpui::rgb(hex))
+                                                        .border_2()
+                                                        .border_color(if is_active {
+                                                            theme.text_primary
+                                                        } else {
+                                                            gpui::transparent_black()
+                                                        })
+                                                        .hover(|s| s.opacity(0.82))
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.context_menu = None;
+                                                                this.set_folder_color(
+                                                                    p.clone(),
+                                                                    name,
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        ))
+                                                },
+                                            ),
+                                        ),
+                                    ),
                             )
                         })
                         .child(item("file-menu-tab", "Open in New Tab", "folder").on_click(
@@ -445,6 +503,7 @@ impl MainWindow {
                                 }),
                             ))
                         })
+                        .child(sep())
                         .child(item("file-menu-open", "Open", "external-link").on_click(
                             cx.listener(move |this, _, _, cx| {
                                 this.context_menu = None;
@@ -487,6 +546,7 @@ impl MainWindow {
                                 }),
                             ))
                         })
+                        .child(sep())
                         .child(item("file-menu-copy-name", "Copy Name", "copy").on_click(
                             cx.listener(move |this, _, _, cx| {
                                 this.context_menu = None;
@@ -512,6 +572,7 @@ impl MainWindow {
                                     this.open_terminal_with_status(&terminal_path, cx);
                                 })),
                         )
+                        .child(sep())
                         .when(!in_trash, |menu| {
                             menu.child(item("file-menu-trash", "Move to Trash", "trash").on_click(
                                 cx.listener(move |this, _, window, cx| {

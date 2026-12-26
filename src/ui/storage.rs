@@ -74,9 +74,9 @@ fn make_tile(index: usize) -> Arc<gpui::RenderImage> {
     let grid = Gradient::new(tone(index))
         .direction(Direction::Down)
         .density(if index >= 10 {
-            0.045
+            0.04
         } else if index == 9 {
-            0.35
+            0.14
         } else {
             0.8
         })
@@ -137,7 +137,7 @@ fn texture(index: usize) -> impl IntoElement {
                         gpui::point(bounds.right() - px(1.), bounds.top()),
                         gpui::size(px(1.), bounds.size.height),
                     ),
-                    gpui::rgb(COLORS[index]).opacity(0.5),
+                    gpui::rgb(COLORS[index]).opacity(if index >= 9 { 0.16 } else { 0.5 }),
                 ));
             }
         },
@@ -332,7 +332,19 @@ impl MainWindow {
                             .min_w_0()
                             .flex_shrink_0()
                             .overflow_hidden()
-                            .bg(color.opacity(if selected == Some(index) { 0.32 } else { 0.13 }))
+                            .bg(if index >= 9 {
+                                if selected == Some(index) {
+                                    theme.sidebar_selected
+                                } else if theme.is_dark {
+                                    gpui::rgba(0xffffff0a).into()
+                                } else {
+                                    gpui::rgba(0x00000006).into()
+                                }
+                            } else {
+                                color
+                                    .opacity(if selected == Some(index) { 0.32 } else { 0.13 })
+                                    .into()
+                            })
                             .cursor_pointer()
                             .child(texture(index))
                             .on_hover(cx.listener(move |this, hover: &bool, _, cx| {

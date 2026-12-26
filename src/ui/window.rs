@@ -852,6 +852,9 @@ impl MainWindow {
                 for (path, count) in results {
                     this.folder_counts.insert(path, count);
                 }
+                if this.sort_by == SortBy::Size {
+                    this.sort_and_filter();
+                }
                 cx.notify();
             });
         })
@@ -927,8 +930,14 @@ impl MainWindow {
                 }
                 TypeFilter::Documents => {
                     if e.is_directory
-                        || (!e.content_type.starts_with("text/")
-                            && e.content_type != "application/pdf")
+                        || !matches!(
+                            e.content_type,
+                            "application/pdf"
+                                | "application/vnd.document"
+                                | "text/plain"
+                                | "text/markdown"
+                                | "text/csv"
+                        )
                     {
                         continue;
                     }
@@ -948,12 +957,20 @@ impl MainWindow {
                 }
                 TypeFilter::Code => {
                     if e.is_directory
+                        || e.content_type == "text/x-log"
                         || (!e.content_type.starts_with("text/x-")
-                            && !e.content_type.contains("javascript")
-                            && !e.content_type.contains("json")
-                            && !e.content_type.contains("toml")
-                            && !e.content_type.contains("yaml")
-                            && e.content_type != "text/html")
+                            && !matches!(
+                                e.content_type,
+                                "application/javascript"
+                                    | "application/json"
+                                    | "application/toml"
+                                    | "application/yaml"
+                                    | "application/xml"
+                                    | "application/x-shellscript"
+                                    | "application/x-sqlite3"
+                                    | "text/html"
+                                    | "text/css"
+                            ))
                     {
                         continue;
                     }
@@ -962,7 +979,8 @@ impl MainWindow {
                     if e.is_directory
                         || (!e.content_type.contains("archive")
                             && !e.content_type.contains("zip")
-                            && !e.content_type.contains("tar"))
+                            && !e.content_type.contains("tar")
+                            && e.content_type != "application/x-rpm")
                     {
                         continue;
                     }
@@ -992,19 +1010,23 @@ impl MainWindow {
             // Date Modified filter
             if date_filter != DateFilter::Any {
                 if let Some(mod_time) = e.modified {
-                    if let Ok(elapsed) = mod_time.elapsed() {
-                        let secs = elapsed.as_secs();
-                        let pass = match date_filter {
-                            DateFilter::Any => true,
-                            DateFilter::Today => secs <= 86400,
-                            DateFilter::Last7Days => secs <= 7 * 86400,
-                            DateFilter::Last30Days => secs <= 30 * 86400,
-                            DateFilter::ThisYear => secs <= 365 * 86400,
-                        };
-                        if !pass {
-                            continue;
+                    let pass = match date_filter {
+                        DateFilter::Any => true,
+                        DateFilter::Today => {
+                            let today = chrono::Local::now().date_naive();
+                            chrono::DateTime::<chrono::Local>::from(mod_time).date_naive() == today
                         }
-                    } else {
+                        DateFilter::Last7Days => mod_time
+                            .elapsed()
+                            .is_ok_and(|elapsed| elapsed.as_secs() <= 7 * 86400),
+                        DateFilter::Last30Days => mod_time
+                            .elapsed()
+                            .is_ok_and(|elapsed| elapsed.as_secs() <= 30 * 86400),
+                        DateFilter::ThisYear => mod_time
+                            .elapsed()
+                            .is_ok_and(|elapsed| elapsed.as_secs() <= 365 * 86400),
+                    };
+                    if !pass {
                         continue;
                     }
                 } else {
@@ -1018,19 +1040,42 @@ impl MainWindow {
         // Sort indices by referencing entries directly (ZERO CLONING)
         let entries = &self.entries;
         let sort_folders_first = self.sort_folders_first;
+        let folder_sizes = &self.folder_sizes;
+        let folder_counts = &self.folder_counts;
 
         self.filtered_indices.sort_by(|&a_idx, &b_idx| {
             let a = &entries[a_idx];
             let b = &entries[b_idx];
 
-            Self::compare_browser_entries(
-                a,
-                b,
-                sort_by,
-                reversed,
-                sort_folders_first,
-                &self.folder_sizes,
-            )
+            if sort_folders_first && a.is_directory != b.is_directory {
+                return b.is_directory.cmp(&a.is_directory);
+            }
+            let cmp = match sort_by {
+                SortBy::Size if a.is_directory && b.is_directory => {
+                    match (
+                        folder_sizes.get(&a.path).copied().flatten(),
+                        folder_sizes.get(&b.path).copied().flatten(),
+                    ) {
+                        (Some(sa), Some(sb)) => sa.cmp(&sb),
+                        _ => {
+                            let ca = folder_counts.get(&a.path).copied().unwrap_or(0);
+                            let cb = folder_counts.get(&b.path).copied().unwrap_or(0);
+                            ca.cmp(&cb)
+                        }
+                    }
+                    .then_with(|| crate::utils::natural_cmp(&a.name, &b.name))
+                }
+                _ => Self::compare_browser_entries(
+                    a,
+                    b,
+                    sort_by,
+                    false,
+                    sort_folders_first,
+                    folder_sizes,
+                )
+                .then_with(|| crate::utils::natural_cmp(&a.name, &b.name)),
+            };
+            if reversed { cmp.reverse() } else { cmp }
         });
     }
 
@@ -1512,6 +1557,17 @@ impl MainWindow {
                             true,
                             theme,
                         )
+                        .size(px(theme::BUTTON_HEIGHT))
+                        .bg(if (window_width < 700. && self.compact_sidebar)
+                            || (window_width >= 700. && !self.sidebar_visible)
+                        {
+                            theme.sidebar_selected
+                        } else {
+                            theme.button_fill
+                        })
+                        .border_1()
+                        .border_color(theme.button_border)
+                        .shadow(theme::control_shadow(theme))
                         .aria_label(if (window_width < 700. && !self.compact_sidebar)
                             || (window_width >= 700. && !self.sidebar_visible)
                         {
@@ -1798,8 +1854,6 @@ impl MainWindow {
                             })
                             .border_color(theme.button_border)
                             .text_color(theme.text_primary)
-                            .hover(|s| s.bg(theme.button_hover).text_color(theme.text_primary))
-                            .active(|s| s.bg(theme.sidebar_selected).text_color(theme.text_primary))
                             .child(theme::icon("nav-tools", 15.).text_color(
                                 if self.show_browser_tools {
                                     theme.text_primary
@@ -2768,7 +2822,11 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let is_any_filter_active = self.has_active_filters();
-        let total_count = self.entries.len();
+        let total_count = self
+            .entries
+            .iter()
+            .filter(|e| self.show_hidden || !e.is_hidden)
+            .count();
         let filtered_count = self.filtered_indices.len();
         let popover_w = 296.;
         let track_inner_w = 266.;
@@ -4318,7 +4376,9 @@ impl MainWindow {
                                             .items_center()
                                             .justify_center()
                                             .child(if entry.is_directory {
-                                                img("folder.svg").size(px(72.)).into_any_element()
+                                                img(self.folder_icon_asset(&entry.path))
+                                                    .size(px(72.))
+                                                    .into_any_element()
                                             } else {
                                                 img(SharedString::from(format!(
                                                     "{}.svg",
@@ -5996,7 +6056,9 @@ impl MainWindow {
                             None => {
                                 if entry.is_directory {
                                     self.folder_visual(&entry, 18.).unwrap_or_else(|| {
-                                        img("folder.svg").size(px(18.)).into_any_element()
+                                        img(self.folder_icon_asset(&entry.path))
+                                            .size(px(18.))
+                                            .into_any_element()
                                     })
                                 } else {
                                     img(SharedString::from(format!("{}.svg", entry.icon_name)))
@@ -6139,16 +6201,16 @@ impl MainWindow {
         let thumb_area_height = (card_width * 0.72).clamp(40., 220.);
         let is_compact = card_width < 95.;
         let text_height = (if is_compact {
-            (self.font_size * 2.0).max(28.)
+            (self.font_size * 1.45).max(20.)
         } else {
             (self.font_size * 2.8).max(40.)
         }) + if self.in_trash() { 18. } else { 0. };
         let card_height = thumb_area_height + text_height + 20.;
         let entries_count = self.filtered_indices.len();
         let show_checks = self.selection.len() > 1;
-        let base_label_chars = ((card_width - 12.) / (self.font_size * 0.54))
+        let base_label_chars = ((card_width - 12.) / (self.font_size * 0.56))
             .floor()
-            .clamp(12., 48.) as usize;
+            .clamp(6., 48.) as usize;
 
         range
             .map(|row_idx| {
@@ -6186,7 +6248,9 @@ impl MainWindow {
                         let is_video =
                             crate::utils::is_video_entry(entry.content_type, &entry.path);
                         let has_thumb = thumb_path.is_some();
-                        let max_chars = if entry.name.contains(' ') {
+                        let max_chars = if is_compact {
+                            base_label_chars
+                        } else if entry.name.contains(' ') {
                             base_label_chars.saturating_mul(2).saturating_sub(4).max(16)
                         } else {
                             base_label_chars
@@ -6202,7 +6266,8 @@ impl MainWindow {
                         )
                         .group(grid_group.clone())
                         .relative()
-                        .w(px(card_width))
+                        .flex_1()
+                        .min_w(px(card_width))
                         .h(px(card_height))
                         .p_2()
                         .gap_1()
@@ -6306,7 +6371,7 @@ impl MainWindow {
                                                 (thumb_area_height * 0.90).clamp(28., 180.);
                                             self.folder_visual(entry, icon_sz).unwrap_or_else(
                                                 || {
-                                                    img("folder.svg")
+                                                    img(self.folder_icon_asset(&entry.path))
                                                         .size(px(icon_sz))
                                                         .into_any_element()
                                                 },
@@ -6379,7 +6444,8 @@ impl MainWindow {
                                         }))
                                         .text_color(theme.text_primary)
                                         .text_center()
-                                        .line_clamp(2)
+                                        .when(is_compact, |d| d.truncate().line_clamp(1))
+                                        .when(!is_compact, |d| d.line_clamp(2))
                                         .font_weight(if entry.is_directory {
                                             gpui::FontWeight::SEMIBOLD
                                         } else {
@@ -6406,6 +6472,9 @@ impl MainWindow {
                                 }),
                         )
                         .into_any_element()
+                    }))
+                    .children((0..cols.saturating_sub(end - start)).map(|_| {
+                        div().flex_1().min_w(px(card_width)).h(px(card_height))
                     }))
                     .into_any_element()
             })
@@ -6485,8 +6554,14 @@ impl MainWindow {
         }
         let path_for_copy = path.to_path_buf();
         let icon_path = entry.map_or_else(
-            || "folder.svg".into(),
-            |entry| format!("{}.svg", entry.icon_name),
+            || "folder-blue.png".into(),
+            |entry| {
+                if entry.is_directory {
+                    self.folder_icon_asset(&entry.path).into()
+                } else {
+                    format!("{}.svg", entry.icon_name)
+                }
+            },
         );
         let checksum_path = path.to_owned();
         div()

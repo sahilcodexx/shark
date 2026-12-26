@@ -76,7 +76,7 @@ impl ThemeColors {
                 card_border: gpui::rgba(0x00000014).into(),
                 card_hover: gpui::rgba(0x0000000b).into(),
                 sidebar: gpui::rgba(0xfbfbfcEB).into(), // Crisp soft white floating sidebar
-                sidebar_border: gpui::rgba(0x00000012).into(),
+                sidebar_border: gpui::rgba(0x00000018).into(),
                 topbar: gpui::rgba(0xf6f6f800).into(),
                 topbar_border: gpui::rgba(0x00000012).into(),
                 text_primary: rgb(0x18181b).into(), // shadcn zinc-900
@@ -105,7 +105,7 @@ impl ThemeColors {
                 card_border: rgb(0xe4e4e7).into(),
                 card_hover: rgb(0xf4f4f5).into(),
                 sidebar: rgb(0xfafafa).into(), // shadcn zinc-50
-                sidebar_border: rgb(0xe4e4e7).into(),
+                sidebar_border: rgb(0xdcdce0).into(),
                 topbar: rgb(0xfafafa).into(),
                 topbar_border: rgb(0xe4e4e7).into(),
                 text_primary: rgb(0x18181b).into(),
@@ -137,7 +137,7 @@ impl ThemeColors {
                 card_border: gpui::rgba(0xffffff22).into(),
                 card_hover: gpui::rgba(0xffffff14).into(),
                 sidebar: gpui::rgba(0x20212bc9).into(),
-                sidebar_border: gpui::rgba(0xffffff25).into(),
+                sidebar_border: gpui::rgba(0xffffff1c).into(),
                 topbar: gpui::rgba(0x22222a00).into(),
                 topbar_border: gpui::rgba(0xffffff18).into(),
                 text_primary: rgb(0xfafafa).into(), // shadcn zinc-50
@@ -166,7 +166,7 @@ impl ThemeColors {
                 card_border: rgb(0x31313c).into(),
                 card_hover: rgb(0x2a2a34).into(),
                 sidebar: rgb(0x22232a).into(),
-                sidebar_border: rgb(0x282832).into(),
+                sidebar_border: rgb(0x32323a).into(),
                 topbar: rgb(0x22222a).into(),
                 topbar_border: rgb(0x2e2e3a).into(),
                 text_primary: rgb(0xfafafa).into(),
@@ -241,18 +241,25 @@ pub fn floating_panel_shadows(theme: &ThemeColors) -> Vec<BoxShadow> {
     ]
 }
 
-/// A lighter contact shadow keeps the floating sidebar separated without the
-/// heavier depth used for dialogs and popovers.
+/// Minimal contact shadow paired with a subtle border to elevate the sidebar
+/// cleanly in both light and dark themes without a heavy halo.
 pub fn sidebar_shadows(theme: &ThemeColors) -> Vec<BoxShadow> {
     if theme.is_dark {
-        floating_panel_shadows(theme)
+        vec![
+            BoxShadow::new(px(0.), px(1.), gpui::rgba(0x00000026).into())
+                .blur_radius(px(4.))
+                .spread_radius(px(0.)),
+            BoxShadow::new(px(0.), px(2.), gpui::rgba(0x0000001a).into())
+                .blur_radius(px(10.))
+                .spread_radius(px(0.)),
+        ]
     } else {
         vec![
             BoxShadow::new(px(0.), px(1.), gpui::rgba(0x00000008).into())
                 .blur_radius(px(3.))
                 .spread_radius(px(0.)),
-            BoxShadow::new(px(0.), px(8.), gpui::rgba(0x00000012).into())
-                .blur_radius(px(20.))
+            BoxShadow::new(px(0.), px(2.), gpui::rgba(0x00000008).into())
+                .blur_radius(px(8.))
                 .spread_radius(px(0.)),
         ]
     }
@@ -608,7 +615,7 @@ pub fn icon_button(
     let base = div()
         .id(id)
         .role(Role::Button)
-        .size(px(BUTTON_HEIGHT))
+        .size(px(28.))
         .rounded_full()
         .flex()
         .items_center()
@@ -618,7 +625,7 @@ pub fn icon_button(
     if !enabled {
         return base
             .text_color(theme.text_faint)
-            .child(icon(name, 16.).text_color(theme.text_faint));
+            .child(icon(name, 15.).text_color(theme.text_faint));
     }
 
     let ink = if active {
@@ -632,17 +639,10 @@ pub fn icon_button(
         .tab_stop(true)
         .focus_visible(|style| style.border_2().border_color(theme.accent))
         .cursor_pointer()
-        .bg(if active {
-            theme.sidebar_selected
-        } else {
-            theme.button_fill
-        })
-        .border_1()
-        .border_color(theme.button_border)
-        .shadow(control_shadow(theme))
+        .when(active, |d| d.bg(theme.sidebar_selected))
         .hover(|s| s.bg(theme.button_hover).text_color(theme.text_primary))
         .active(|s| s.bg(theme.sidebar_selected).text_color(theme.text_primary))
-        .child(icon(name, 16.).text_color(ink))
+        .child(icon(name, 15.).text_color(ink))
 }
 
 /// macOS-style joint container for grouped buttons (Share, Tag, More in Image 2)

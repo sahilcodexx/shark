@@ -229,23 +229,34 @@ impl MainWindow {
                     .unwrap_or_else(|| std::ffi::OsStr::new("/"))
                     .to_string_lossy()
                     .into_owned();
+                let is_active = index == self.active_tab;
                 let row = div()
                     .id(("tab", index))
-                    .min_w(px(120.))
+                    .min_w(px(110.))
                     .max_w(px(220.))
                     .h(px(28.))
-                    .px_2()
+                    .pl_2p5()
+                    .pr_1()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap_1p5()
                     .rounded(px(7.))
                     .cursor_pointer()
-                    .bg(if index == self.active_tab {
+                    .border_1()
+                    .border_color(if is_active {
+                        theme.button_border
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .bg(if is_active {
                         theme.button_fill
                     } else {
                         gpui::transparent_black()
                     })
-                    .hover(|style| style.bg(theme.button_hover))
+                    .when(is_active, |d| d.shadow(theme::control_shadow(theme)))
+                    .when(!is_active, |d| {
+                        d.hover(|style| style.bg(theme.button_hover))
+                    })
                     .on_drag(TabDrag(index), |value, _, _, cx| cx.new(|_| value.clone()))
                     .on_drop(cx.listener(move |this, drag: &TabDrag, _, cx| {
                         let from = drag.0;
@@ -281,12 +292,24 @@ impl MainWindow {
                             .child(label),
                     )
                     .child(
-                        icon_button(("close-tab", index), "cancel-01", false, true, theme).on_click(
-                            cx.listener(move |this, _, _, cx| {
+                        div()
+                            .id(("close-tab", index))
+                            .role(Role::Button)
+                            .aria_label("Close tab")
+                            .flex_shrink_0()
+                            .size(px(20.))
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme.sidebar_selected))
+                            .active(|s| s.bg(theme.selection))
+                            .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.close_tab(index, cx);
-                            }),
-                        ),
+                            }))
+                            .child(icon("cancel-01", 11.).text_color(theme.text_muted)),
                     );
                 Self::folder_drop_target(row, target, *theme, cx).on_drag_move(cx.listener(
                     move |this, event: &gpui::DragMoveEvent<DraggedFile>, window, cx| {
@@ -330,11 +353,23 @@ impl MainWindow {
                 ))
             }))
             .child(
-                icon_button("new-tab", "add-01", false, true, theme)
+                div()
+                    .id("new-tab")
+                    .role(Role::Button)
                     .aria_label("New tab")
+                    .flex_shrink_0()
+                    .size(px(26.))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.button_hover))
+                    .active(|s| s.bg(theme.sidebar_selected))
                     .on_click(
                         cx.listener(|this, _, _, cx| this.new_tab(this.current_path.clone(), cx)),
-                    ),
+                    )
+                    .child(icon("add-01", 14.).text_color(theme.text_muted)),
             )
     }
 
