@@ -84,8 +84,38 @@ icons!(
     "video",
 );
 
+const PNG_ASSETS: &[(&str, &[u8])] = &[
+    (
+        "folder-blue.png",
+        include_bytes!("../assets/icons/folder-blue.png"),
+    ),
+    (
+        "folder-green.png",
+        include_bytes!("../assets/icons/folder-green.png"),
+    ),
+    (
+        "folder-lime.png",
+        include_bytes!("../assets/icons/folder-lime.png"),
+    ),
+    (
+        "folder-orange.png",
+        include_bytes!("../assets/icons/folder-orange.png"),
+    ),
+    (
+        "folder-red.png",
+        include_bytes!("../assets/icons/folder-red.png"),
+    ),
+    (
+        "folder-yellow.png",
+        include_bytes!("../assets/icons/folder-yellow.png"),
+    ),
+];
+
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if let Some((_, bytes)) = PNG_ASSETS.iter().find(|(n, _)| *n == path) {
+            return Ok(Some(Cow::Borrowed(*bytes)));
+        }
         let name = path.trim_end_matches(".svg");
         Ok(ICONS
             .iter()

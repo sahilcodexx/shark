@@ -863,25 +863,75 @@ impl MainWindow {
                 ),
         )
     }
+    pub(super) const FOLDER_COLORS: [(&'static str, u32, &'static str); 6] = [
+        ("blue", 0x0a84ff, "folder-blue.png"),
+        ("red", 0xff453a, "folder-red.png"),
+        ("orange", 0xff9f0a, "folder-orange.png"),
+        ("yellow", 0xffd60a, "folder-yellow.png"),
+        ("lime", 0x84cc16, "folder-lime.png"),
+        ("green", 0x30d158, "folder-green.png"),
+    ];
+
+    pub(super) fn folder_icon_asset(&self, path: &Path) -> &'static str {
+        if let Some(style) = self.productivity.folders.get(path)
+            && let Some((_, _, asset)) = Self::FOLDER_COLORS
+                .iter()
+                .find(|(name, _, _)| name.eq_ignore_ascii_case(&style.color))
+        {
+            return asset;
+        }
+        "folder-blue.png"
+    }
+
+    pub(super) fn set_folder_color(
+        &mut self,
+        path: PathBuf,
+        color: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        if color == "blue" {
+            self.productivity.folders.remove(&path);
+        } else {
+            self.productivity.folders.insert(
+                path,
+                backend::FolderStyle {
+                    color: color.to_string(),
+                    icon: "folder-01".to_string(),
+                },
+            );
+        }
+        self.save_productivity();
+        cx.notify();
+    }
+
     pub(super) fn folder_visual(&self, entry: &FileEntry, size: f32) -> Option<AnyElement> {
         if !entry.is_directory {
             return None;
         }
-        let style = self.productivity.folders.get(&entry.path)?;
-        let color = u32::from_str_radix(&style.color, 16).ok()?;
-        let glyph = match style.icon.as_str() {
-            "code" => "code",
-            "book" => "book",
-            "image" => "image",
-            "archive" => "archive",
-            "audio" => "audio",
-            _ => "folder-01",
-        };
-        Some(
-            icon(glyph, size)
-                .text_color(gpui::rgb(color))
-                .into_any_element(),
-        )
+        if let Some(style) = self.productivity.folders.get(&entry.path) {
+            if let Some((_, _, asset)) = Self::FOLDER_COLORS
+                .iter()
+                .find(|(name, _, _)| name.eq_ignore_ascii_case(&style.color))
+            {
+                return Some(img(*asset).size(px(size)).into_any_element());
+            }
+            if let Ok(color) = u32::from_str_radix(&style.color, 16) {
+                let glyph = match style.icon.as_str() {
+                    "code" => "code",
+                    "book" => "book",
+                    "image" => "image",
+                    "archive" => "archive",
+                    "audio" => "audio",
+                    _ => "folder-01",
+                };
+                return Some(
+                    icon(glyph, size)
+                        .text_color(gpui::rgb(color))
+                        .into_any_element(),
+                );
+            }
+        }
+        Some(img("folder-blue.png").size(px(size)).into_any_element())
     }
     pub(super) fn git_badge(&self, path: &Path) -> Option<AnyElement> {
         let status = self.git_badges.get(path)?;
