@@ -2788,17 +2788,55 @@ impl MainWindow {
                                                 ),
                                         )
                                         .child(
-                                            card().child(theme::settings_row(
-                                                "External terminal",
-                                                "Open a shell in the current folder",
-                                                theme_button("settings-open-term", ButtonLook::Secondary, theme)
-                                                    .h(px(30.))
-                                                    .rounded(px(7.))
-                                                    .on_click(cx.listener(|this, _, _, cx| this.open_terminal_with_status(&this.current_path.clone(), cx)))
-                                                    .child("Open Terminal")
+                                            card()
+                                                .child(theme::settings_row(
+                                                    "Default file manager",
+                                                    "Open folders with Shark across your desktop",
+                                                    theme::toggle_switch(
+                                                        "toggle-default-fm",
+                                                        "Use Shark as default file manager",
+                                                        crate::platform::is_default_file_manager(),
+                                                        theme,
+                                                    )
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        let enable = !crate::platform::is_default_file_manager();
+                                                        let prev = crate::config::Config::load()
+                                                            .previous_file_manager;
+                                                        match crate::platform::set_default_file_manager(
+                                                            enable,
+                                                            prev.as_deref(),
+                                                        ) {
+                                                            Ok(saved_prev) => {
+                                                                crate::config::Config::update(|c| {
+                                                                    c.previous_file_manager = saved_prev;
+                                                                });
+                                                                this.status_message = Some(if enable {
+                                                                    "Shark is now your default file manager".into()
+                                                                } else {
+                                                                    "Restored previous default file manager".into()
+                                                                });
+                                                            }
+                                                            Err(err) => {
+                                                                this.status_message = Some(err);
+                                                            }
+                                                        }
+                                                        cx.notify();
+                                                    }))
                                                     .into_any_element(),
-                                                theme,
-                                            )),
+                                                    theme,
+                                                ))
+                                                .child(divider())
+                                                .child(theme::settings_row(
+                                                    "External terminal",
+                                                    "Open a shell in the current folder",
+                                                    theme_button("settings-open-term", ButtonLook::Secondary, theme)
+                                                        .h(px(30.))
+                                                        .rounded(px(7.))
+                                                        .on_click(cx.listener(|this, _, _, cx| this.open_terminal_with_status(&this.current_path.clone(), cx)))
+                                                        .child("Open Terminal")
+                                                        .into_any_element(),
+                                                    theme,
+                                                )),
                                         )
                                     })
                                     .when(page == 2, |body| {
@@ -3094,31 +3132,39 @@ impl MainWindow {
                                         div()
                                             .id("sort-dir-toggle")
                                             .role(Role::Button)
-                                            .h(px(22.))
-                                            .px_1p5()
+                                            .h(px(24.))
+                                            .px_2()
                                             .rounded(px(6.))
+                                            .bg(theme.button_fill)
+                                            .border_1()
+                                            .border_color(theme.button_border)
+                                            .shadow(theme::control_shadow(theme))
                                             .flex()
                                             .items_center()
                                             .gap_1()
                                             .cursor_pointer()
                                             .text_size(px(11.))
-                                            .text_color(theme.text_muted)
+                                            .text_color(theme.text_primary)
                                             .hover(|s| {
-                                                s.bg(theme.card_hover)
+                                                s.bg(theme.button_hover)
                                                     .text_color(theme.text_primary)
                                             })
+                                            .active(|s| s.bg(theme.sidebar_selected))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.sort_reversed = !this.sort_reversed;
                                                 this.filters_changed(cx);
                                             }))
-                                            .child(icon(
-                                                if self.sort_reversed {
-                                                    "nav-arrow-down"
-                                                } else {
-                                                    "nav-arrow-up"
-                                                },
-                                                11.,
-                                            ))
+                                            .child(
+                                                icon(
+                                                    if self.sort_reversed {
+                                                        "nav-arrow-down"
+                                                    } else {
+                                                        "nav-arrow-up"
+                                                    },
+                                                    11.,
+                                                )
+                                                .text_color(theme.text_muted),
+                                            )
                                             .child(if self.sort_reversed { "Desc" } else { "Asc" }),
                                     ),
                             )
@@ -5632,19 +5678,13 @@ impl MainWindow {
         Self::drop_target(element, destination, cx)
             .drag_over::<DraggedFile>(move |style, file, _, _| {
                 if hover_path != file.path && file.path.parent() != Some(hover_path.as_path()) {
-                    style
-                        .bg(theme.selection)
-                        .border_2()
-                        .border_color(theme.accent)
+                    style.bg(theme.sidebar_selected).rounded(px(6.))
                 } else {
                     style
                 }
             })
             .drag_over::<gpui::ExternalPaths>(move |style, _, _, _| {
-                style
-                    .bg(theme.selection)
-                    .border_2()
-                    .border_color(theme.accent)
+                style.bg(theme.sidebar_selected).rounded(px(6.))
             })
     }
 
@@ -7775,6 +7815,8 @@ impl Render for MainWindow {
                                                 ButtonLook::Secondary,
                                                 &theme,
                                             )
+                                            .gap_1p5()
+                                            .child(icon("rotate-ccw", 13.).text_color(theme.text_muted))
                                             .child("Restore Selected")
                                             .on_click(
                                                 cx.listener(|this, _, window, cx| {
@@ -7783,11 +7825,18 @@ impl Render for MainWindow {
                                             ),
                                         )
                                         .child(
-                                            theme_button("empty-trash", ButtonLook::Ghost, &theme)
-                                                .child("Empty Trash…")
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.empty_trash(window, cx)
-                                                })),
+                                            theme_button(
+                                                "empty-trash",
+                                                ButtonLook::Secondary,
+                                                &theme,
+                                            )
+                                            .gap_1p5()
+                                            .text_color(theme::danger())
+                                            .child(icon("trash", 13.).text_color(theme::danger()))
+                                            .child("Empty Trash…")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.empty_trash(window, cx)
+                                            })),
                                         ),
                                 )
                             })
@@ -7804,7 +7853,12 @@ impl Render for MainWindow {
                                 gpui::point(start.x.min(end.x), start.y.min(end.y)),
                                 gpui::point(start.x.max(end.x), start.y.max(end.y)),
                             );
-                            window.paint_quad(gpui::fill(bounds, theme.selection));
+                            let fill = if theme.is_dark {
+                                gpui::rgba(0xffffff1a)
+                            } else {
+                                gpui::rgba(0x00000014)
+                            };
+                            window.paint_quad(gpui::fill(bounds, fill));
                         }
                     },
                 )

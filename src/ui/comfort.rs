@@ -402,19 +402,64 @@ impl MainWindow {
                     )
                     .child(
                         div()
-                            .p_2()
-                            .rounded(px(6.))
+                            .h(px(36.))
+                            .px_3()
+                            .rounded(px(8.))
                             .border_1()
-                            .border_color(theme.search_border)
+                            .border_color(theme.accent.opacity(0.65))
                             .bg(theme.search_fill)
-                            .child(if self.comfort.query.is_empty() {
-                                "Type to filter apps…".into()
-                            } else {
-                                format!("{}|", self.comfort.query)
-                            }),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(icon("search", 14.).text_color(theme.text_muted))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(13.))
+                                    .child(if self.comfort.query.is_empty() {
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .child(
+                                                div()
+                                                    .w(px(1.5))
+                                                    .h(px(15.))
+                                                    .mr(px(1.))
+                                                    .bg(theme.text_primary),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_color(theme.text_faint)
+                                                    .child("Type to filter apps…"),
+                                            )
+                                            .into_any_element()
+                                    } else {
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .text_color(theme.text_primary)
+                                            .child(self.comfort.query.clone())
+                                            .child(
+                                                div()
+                                                    .w(px(1.5))
+                                                    .h(px(15.))
+                                                    .ml(px(1.))
+                                                    .bg(theme.text_primary),
+                                            )
+                                            .into_any_element()
+                                    }),
+                            ),
                     );
                 if self.comfort.loading {
-                    body = body.child("Loading…");
+                    body = body.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(theme.text_muted)
+                            .child("Loading…"),
+                    );
                 }
                 let apps = self
                     .comfort
@@ -427,33 +472,95 @@ impl MainWindow {
                     })
                     .collect::<Vec<_>>();
                 if apps.is_empty() && !self.comfort.loading {
-                    body =
-                        body.child("No matching installed applications. Try the desktop chooser.");
-                }
-                for (index, app) in apps.into_iter().enumerate() {
                     body = body.child(
+                        div()
+                            .py_3()
+                            .text_size(px(12.))
+                            .text_color(theme.text_muted)
+                            .child("No matching installed applications. Try the desktop chooser."),
+                    );
+                }
+                let mut list = div().flex().flex_col().gap_1();
+                for (index, app) in apps.into_iter().enumerate() {
+                    let is_selected = index == self.comfort.selected_app;
+                    let app_icon = if app.terminal {
+                        "nav-terminal"
+                    } else {
+                        "app-window"
+                    };
+                    list = list.child(
                         theme_button(("choose-app", index), ButtonLook::Ghost, theme)
+                            .w_full()
+                            .h(px(36.))
+                            .px_2p5()
+                            .rounded(px(8.))
                             .justify_start()
-                            .bg(if index == self.comfort.selected_app {
-                                theme.selection
+                            .gap_2p5()
+                            .bg(if is_selected {
+                                theme.sidebar_selected
                             } else {
                                 gpui::transparent_black()
                             })
-                            .child(app.name.clone())
+                            .child(icon(app_icon, 16.).text_color(if is_selected {
+                                theme.text_primary
+                            } else {
+                                theme.text_muted
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(theme.text_primary)
+                                    .child(app.name.clone()),
+                            )
+                            .when(app.terminal, |row| {
+                                row.child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(theme.text_faint)
+                                        .child("Terminal"),
+                                )
+                            })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.comfort.selected_app = index;
                                 cx.notify();
                             })),
                     );
                 }
-                body = body.child(
+                body = body.child(list).child(
                     theme_button("remember-app", ButtonLook::Ghost, theme)
+                        .rounded(px(8.))
                         .justify_start()
-                        .child(format!(
-                            "{} Always use for {}",
-                            if self.comfort.remember { "☑" } else { "☐" },
-                            self.comfort.mime
-                        ))
+                        .gap_2()
+                        .child(
+                            div()
+                                .size(px(15.))
+                                .rounded(px(4.))
+                                .border_1()
+                                .border_color(if self.comfort.remember {
+                                    theme.accent
+                                } else {
+                                    theme.button_border
+                                })
+                                .bg(if self.comfort.remember {
+                                    theme.accent
+                                } else {
+                                    gpui::transparent_black()
+                                })
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .when(self.comfort.remember, |cb| {
+                                    cb.child(icon("check-hi", 10.).text_color(gpui::white()))
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(theme.text_muted)
+                                .child(format!("Always use for {}", self.comfort.mime)),
+                        )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.comfort.remember = !this.comfort.remember;
                             cx.notify();
