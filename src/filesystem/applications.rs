@@ -10,6 +10,8 @@ pub struct Application {
     pub id: String,
     pub name: String,
     pub path: PathBuf,
+    pub terminal: bool,
+    pub exec: String,
 }
 
 fn command(program: &str, args: &[&std::ffi::OsStr]) -> Result<String, String> {
@@ -64,8 +66,14 @@ pub fn list(path: &Path) -> Result<(String, Vec<Application>), String> {
                 let Ok(text) = std::fs::read_to_string(&path) else {
                     continue;
                 };
-                if let Some(name) = parse(&text, &mime) {
-                    apps.push(Application { id, name, path });
+                if let Some((name, exec, terminal)) = parse(&text, &mime) {
+                    apps.push(Application {
+                        id,
+                        name,
+                        path,
+                        terminal,
+                        exec,
+                    });
                 }
             }
         }
@@ -74,7 +82,7 @@ pub fn list(path: &Path) -> Result<(String, Vec<Application>), String> {
     Ok((mime, apps))
 }
 
-fn parse(text: &str, mime: &str) -> Option<String> {
+fn parse(text: &str, mime: &str) -> Option<(String, String, bool)> {
     let mut active = false;
     let mut values = std::collections::BTreeMap::new();
     for line in text.lines().map(str::trim) {
@@ -96,17 +104,84 @@ fn parse(text: &str, mime: &str) -> Option<String> {
     {
         return None;
     }
-    values
-        .get("Name")
-        .filter(|s| !s.is_empty())
-        .map(|s| (*s).to_owned())
+    let name = values.get("Name").filter(|s| !s.is_empty())?.to_string();
+    let exec = values.get("Exec")?.to_string();
+    let terminal = values
+        .get("Terminal")
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+    Some((name, exec, terminal))
+}
+
+fn spawn_in_terminal(program: &str, args: &[String]) -> Result<(), String> {
+    let try_spawn = |term: &str, prefix: &[&str]| {
+        Command::new(term)
+            .args(prefix)
+            .arg(program)
+            .args(args)
+            .spawn()
+    };
+    let env_term = std::env::var("TERMINAL").ok();
+    let mut last_err = None;
+    let attempts: Vec<(&str, Vec<&str>)> = [
+        ("xdg-terminal-exec", vec![]),
+        ("alacritty", vec!["-e"]),
+        ("kitty", vec![]),
+        ("wezterm", vec!["start", "--"]),
+        ("foot", vec![]),
+        ("gnome-terminal", vec!["--"]),
+        ("xterm", vec!["-e"]),
+    ]
+    .into_iter()
+    .collect();
+    if let Some(term) = env_term.as_deref() {
+        match try_spawn(term, &["-e"]) {
+            Ok(_) => return Ok(()),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    for (term, prefix) in attempts {
+        match try_spawn(term, &prefix) {
+            Ok(_) => return Ok(()),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(format!(
+        "Could not launch terminal for {program}: {}",
+        last_err
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "no terminal emulator found".into())
+    ))
 }
 
 pub fn launch(app: &Application, file: &Path, mime: &str, remember: bool) -> Result<(), String> {
-    command(
-        "gio",
-        &["launch".as_ref(), app.path.as_os_str(), file.as_os_str()],
-    )?;
+    if app.terminal {
+        let mut parts = app.exec.split_whitespace();
+        let program = parts
+            .next()
+            .ok_or_else(|| format!("{} has no executable command", app.name))?;
+        let mut args = Vec::new();
+        let mut inserted_file = false;
+        let file_str = file.to_string_lossy().into_owned();
+        for token in parts {
+            match token {
+                "%f" | "%F" | "%u" | "%U" => {
+                    args.push(file_str.clone());
+                    inserted_file = true;
+                }
+                t if t.starts_with('%') => {}
+                other => args.push(other.to_owned()),
+            }
+        }
+        if !inserted_file {
+            args.push(file_str);
+        }
+        spawn_in_terminal(program, &args)?;
+    } else {
+        command(
+            "gio",
+            &["launch".as_ref(), app.path.as_os_str(), file.as_os_str()],
+        )?;
+    }
     if remember {
         command(
             "xdg-mime",
@@ -125,7 +200,15 @@ mod tests {
     #[test]
     fn desktop_entries_match_mime_and_respect_hidden_overrides() {
         let entry = "[Desktop Entry]\nType=Application\nName=Editor\nExec=editor %f\nMimeType=text/plain;\n";
-        assert_eq!(parse(entry, "text/plain").as_deref(), Some("Editor"));
+        assert_eq!(
+            parse(entry, "text/plain"),
+            Some(("Editor".into(), "editor %f".into(), false))
+        );
+        let term = "[Desktop Entry]\nType=Application\nName=Neovim\nExec=nvim %F\nTerminal=true\nMimeType=text/markdown;\n";
+        assert_eq!(
+            parse(term, "text/markdown"),
+            Some(("Neovim".into(), "nvim %F".into(), true))
+        );
         assert!(parse(entry, "image/png").is_none());
         assert!(parse(&format!("{entry}Hidden=true\n"), "text/plain").is_none());
         assert!(parse("[Desktop Entry]\nType=Link\nName=X", "text/plain").is_none());
