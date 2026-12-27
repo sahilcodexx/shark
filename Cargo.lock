@@ -4596,7 +4596,7 @@ dependencies = [
 
 [[package]]
 name = "shark"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "ashpd",
  "async-channel",
