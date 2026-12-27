@@ -122,6 +122,9 @@ pub struct Config {
     /// Theme appearance mode: "system", "light", "dark"
     #[serde(default = "default_theme")]
     pub theme: String,
+    /// Previous default inode/directory handler so disabling Shark restores it
+    #[serde(default)]
+    pub previous_file_manager: Option<String>,
     /// Interface font size in pixels (default 14.0)
     #[serde(default = "default_font_size")]
     pub font_size: f32,
@@ -211,6 +214,7 @@ impl Default for Config {
             window_height: 700,
             background_mode: "frosted".to_string(),
             theme: "system".to_string(),
+            previous_file_manager: None,
             font_size: 14.0,
             zoom: default_zoom(),
             session_tabs: Vec::new(),
