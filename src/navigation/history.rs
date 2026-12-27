@@ -25,6 +25,24 @@ impl NavigationHistory {
         &self.current
     }
 
+    /// Return up to `limit` unique recently visited folders (newest first).
+    pub fn recent_dirs(&self, limit: usize) -> Vec<PathBuf> {
+        let mut out = Vec::with_capacity(limit);
+        for path in self.back_stack.iter().rev() {
+            if out.len() >= limit {
+                break;
+            }
+            if path != &self.current
+                && !path.to_string_lossy().contains("://")
+                && path.is_dir()
+                && !out.contains(path)
+            {
+                out.push(path.clone());
+            }
+        }
+        out
+    }
+
     /// Navigate to a new directory.
     pub fn navigate_to(&mut self, new_path: PathBuf) {
         if new_path == self.current {

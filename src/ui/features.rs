@@ -23,6 +23,7 @@ pub(super) struct TaskState {
     pub paused: Arc<AtomicBool>,
     pub busy: bool,
     pub message: Option<String>,
+    pub show_details: bool,
 }
 
 pub(super) struct QuickLook {
@@ -421,6 +422,7 @@ impl MainWindow {
             paused: paused.clone(),
             busy: true,
             message: None,
+            show_details: false,
         });
         let active_journal = crate::filesystem::journal::JournalEntry {
             paths: paths.clone(),
@@ -720,6 +722,7 @@ impl MainWindow {
             paused: Arc::new(AtomicBool::new(false)),
             busy: true,
             message: None,
+            show_details: false,
         });
         let job = cx.background_executor().spawn(async move {
             let (mut inverse, mut error, mut reversible) = (Vec::new(), None, true);
@@ -772,6 +775,7 @@ impl MainWindow {
             paused: Arc::new(AtomicBool::new(false)),
             busy: true,
             message: None,
+            show_details: false,
         });
         let job = cx.background_executor().spawn(async move { work(&cancel) });
         cx.spawn_in(window, async move |view, cx| {
@@ -1298,21 +1302,14 @@ impl MainWindow {
                             .map(|(id, label, icon_name, path)| {
                                 let is_active = self.current_path == path;
                                 let target = path.clone();
-                                let theme_selection = theme.selection;
-                                let drop_accent = theme.accent;
+                                let theme_selected = theme.sidebar_selected;
                                 let row = div().id(ElementId::from(id));
                                 let row = if id == "place-trash" {
                                     row.drag_over::<DraggedFile>(move |style, _, _, _| {
-                                        style
-                                            .bg(theme_selection)
-                                            .border_2()
-                                            .border_color(drop_accent)
+                                        style.bg(theme_selected).rounded(px(6.))
                                     })
                                     .drag_over::<gpui::ExternalPaths>(move |style, _, _, _| {
-                                        style
-                                            .bg(theme_selection)
-                                            .border_2()
-                                            .border_color(drop_accent)
+                                        style.bg(theme_selected).rounded(px(6.))
                                     })
                                     .on_drop(cx.listener(
                                         |this, files: &gpui::ExternalPaths, window, cx| {
@@ -1416,8 +1413,9 @@ impl MainWindow {
                         let row = div()
                             .id(("drive", index))
                             .px_2()
-                            .h(px(46.))
-                            .rounded(px(6.))
+                            .py_1p5()
+                            .min_h(px(56.))
+                            .rounded(px(7.))
                             .flex()
                             .items_center()
                             .gap_2()
@@ -1571,6 +1569,15 @@ impl MainWindow {
         let op = self.operation.as_ref()?;
         let seconds = op.started.elapsed().as_secs_f64().max(0.1);
         let speed = op.bytes as f64 / seconds;
+        let progress = if !op.busy && op.message.is_some() {
+            1.0_f32
+        } else if op.total > 0 {
+            (op.bytes as f32 / op.total as f32).clamp(0.0, 1.0)
+        } else if op.count > 0 {
+            (op.items as f32 / op.count as f32).clamp(0.0, 1.0)
+        } else {
+            0.35
+        };
         let detail = if let Some(message) = &op.message {
             message.clone()
         } else if op.total > 0 {
@@ -1581,28 +1588,46 @@ impl MainWindow {
                 crate::utils::format_size(speed as u64),
                 ((op.total.saturating_sub(op.bytes)) as f64 / speed.max(1.)) as u64
             )
-        } else {
+        } else if op.busy && !op.name.is_empty() {
             op.name.clone()
+        } else {
+            format!("Elapsed {:.1}s", seconds)
+        };
+        let detail_row = |label: &'static str, value: String| {
+            div()
+                .flex()
+                .justify_between()
+                .items_center()
+                .gap_2()
+                .text_size(px(11.))
+                .child(div().text_color(theme.text_faint).child(label))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme.text_primary)
+                        .child(value),
+                )
         };
         Some(
             div()
                 .absolute()
-                .left(px(18.))
-                .bottom(px(16.))
+                .right(px(18.))
+                .bottom(px(34.))
                 .w(px(360.))
                 .max_w_full()
                 .p_3()
                 .flex()
                 .flex_col()
                 .gap_2()
-                .rounded(px(10.))
+                .rounded(px(12.))
                 .border_1()
                 .border_color(theme.surface_border)
                 .bg(Hsla {
                     a: 1.,
                     ..theme.card
                 })
-                .shadow(theme::floating_panel_shadows(theme))
+                .shadow(theme::popover_shadows(theme))
                 .child(
                     div()
                         .flex()
@@ -1611,6 +1636,7 @@ impl MainWindow {
                         .child(
                             div()
                                 .text_size(px(13.))
+                                .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(theme.text_primary)
                                 .child(op.label.clone()),
                         )
@@ -1619,6 +1645,16 @@ impl MainWindow {
                                 .flex()
                                 .items_center()
                                 .gap_1()
+                                .child(
+                                    theme_button("toggle-op-details", ButtonLook::Ghost, theme)
+                                        .child(if op.show_details { "Hide" } else { "Details" })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if let Some(op) = &mut this.operation {
+                                                op.show_details = !op.show_details;
+                                            }
+                                            cx.notify();
+                                        })),
+                                )
                                 .when(op.busy, |row| {
                                     let is_paused = op.paused.load(Ordering::Relaxed);
                                     row.child(
@@ -1707,6 +1743,21 @@ impl MainWindow {
                 })
                 .child(
                     div()
+                        .w_full()
+                        .h(px(4.))
+                        .rounded_full()
+                        .bg(theme.text_faint.opacity(0.22))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .h_full()
+                                .w(gpui::relative(progress))
+                                .rounded_full()
+                                .bg(theme.accent),
+                        ),
+                )
+                .child(
+                    div()
                         .id("operation-detail")
                         .max_h(px(160.))
                         .overflow_y_scroll()
@@ -1714,7 +1765,43 @@ impl MainWindow {
                         .text_color(theme.text_muted)
                         .child(detail),
                 )
-                .when(op.busy && op.count > 0, |row| {
+                .when(op.show_details, |card| {
+                    card.child(
+                        div()
+                            .pt_1p5()
+                            .border_t_1()
+                            .border_color(theme.surface_border)
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .when(!op.name.is_empty(), |col| {
+                                col.child(detail_row("Current", op.name.clone()))
+                            })
+                            .child(detail_row(
+                                "Speed",
+                                if op.bytes > 0 {
+                                    format!("{}/s", crate::utils::format_size(speed as u64))
+                                } else {
+                                    "—".into()
+                                },
+                            ))
+                            .when(op.total > 0, |col| {
+                                col.child(detail_row(
+                                    "Transferred",
+                                    format!(
+                                        "{} / {}",
+                                        crate::utils::format_size(op.bytes),
+                                        crate::utils::format_size(op.total)
+                                    ),
+                                ))
+                            })
+                            .when(op.count > 0, |col| {
+                                col.child(detail_row("Items", format!("{} / {}", op.items, op.count)))
+                            })
+                            .child(detail_row("Elapsed", format!("{:.1}s", seconds))),
+                    )
+                })
+                .when(op.busy && op.count > 0 && !op.show_details, |row| {
                     row.child(
                         div()
                             .text_size(px(11.))
@@ -2049,6 +2136,7 @@ impl MainWindow {
             paused: Arc::new(AtomicBool::new(false)),
             busy: true,
             message: None,
+            show_details: false,
         });
         let job = cx
             .background_executor()

@@ -593,34 +593,51 @@ impl MainWindow {
                     .into_owned()
             }
         };
-        let mut primary_items: Vec<PathBuf> = vec![PathBuf::from("recent:///")];
-        if let Some(h) = home_dir.clone() {
-            primary_items.push(h);
-        }
-        for opt in [dl_dir.clone(), doc_dir.clone(), desktop_dir.clone()] {
+        let mut primary_items: Vec<PathBuf> = Vec::new();
+        for opt in [
+            home_dir.clone(),
+            dl_dir.clone(),
+            doc_dir.clone(),
+            vid_dir.clone(),
+            pic_dir.clone(),
+            mus_dir.clone(),
+        ] {
             if let Some(p) = opt.filter(|p| p.is_dir() && !primary_items.contains(p)) {
                 primary_items.push(p);
             }
         }
-        let extra_media: Vec<PathBuf> = [pic_dir.clone(), mus_dir.clone(), vid_dir.clone()]
-            .into_iter()
-            .flatten()
-            .filter(|p| p.is_dir() && !primary_items.contains(p))
-            .collect();
-        let rows = primary_items.iter().map(|path| (true, 0, path)).chain(
-            self.pinned
-                .iter()
-                .enumerate()
-                .filter(|(_, path)| !primary_items.contains(path) && !fixed.contains(path))
-                .map(|(index, path)| (false, index, path)),
-        );
+        let extra_media: Vec<PathBuf> = Vec::new();
+        let mut secondary_items: Vec<(bool, usize, PathBuf)> =
+            vec![(true, 0, PathBuf::from("recent:///"))];
+        for recent in self.history.recent_dirs(3) {
+            if !primary_items.contains(&recent)
+                && !secondary_items.iter().any(|(_, _, p)| p == &recent)
+            {
+                secondary_items.push((true, 0, recent));
+            }
+        }
+        for (index, path) in self.pinned.iter().enumerate() {
+            if !primary_items.contains(path)
+                && !fixed.contains(path)
+                && path != Path::new("recent:///")
+                && !secondary_items.iter().any(|(_, _, p)| p == path)
+            {
+                secondary_items.push((false, index, path.clone()));
+            }
+        }
+        let primary_count = primary_items.len();
+        let rows = primary_items
+            .iter()
+            .cloned()
+            .map(|path| (true, 0, path))
+            .chain(secondary_items.into_iter())
+            .collect::<Vec<_>>();
         div()
             .id("pin-drop-zone")
             .flex()
             .flex_col()
             .gap_0p5()
             .rounded(px(6.))
-            .drag_over::<DraggedFile>(move |style, _, _, _| style.bg(selection))
             .on_drop(cx.listener(|this, file: &DraggedFile, _, cx| {
                 for (path, directory) in file.paths.borrow().iter() {
                     if *directory {
@@ -677,15 +694,29 @@ impl MainWindow {
                         },
                     )
                     .children(
-                        rows.enumerate()
-                            .map(|(row_index, (permanent, index, path))| {
+                        rows.into_iter()
+                            .enumerate()
+                            .flat_map(|(row_index, (permanent, index, path))| {
+                                let mut out: Vec<AnyElement> = Vec::new();
+                                if row_index == primary_count {
+                                    out.push(
+                                        div()
+                                            .h(px(1.))
+                                            .my_1p5()
+                                            .mx_2()
+                                            .bg(theme.sidebar_border)
+                                            .into_any_element(),
+                                    );
+                                }
                                 let target = path.clone();
                                 let pin = path.clone();
-                                let is_active = self.current_path == *path;
+                                let is_active = self.current_path == path;
                                 let pin_group = SharedString::from(format!("pin-g-{row_index}"));
-                                let row_icon = icon_for_path(path);
-                                let row_label = label_for_path(path);
-                                let hover_y = row_index as f32 * (theme::SIDEBAR_ROW_HEIGHT + 2.);
+                                let row_icon = icon_for_path(&path);
+                                let row_label = label_for_path(&path);
+                                let divider_offset = if row_index >= primary_count { 13. } else { 0. };
+                                let hover_y = row_index as f32 * (theme::SIDEBAR_ROW_HEIGHT + 2.)
+                                    + divider_offset;
                                 let row = div()
                                     .id(("pinned", row_index))
                                     .relative()
@@ -768,10 +799,14 @@ impl MainWindow {
                                         )
                                     });
                                 if path == Path::new("recent:///") {
-                                    row
+                                    out.push(row.into_any_element());
                                 } else {
-                                    Self::folder_drop_target(row, path.clone(), *theme, cx)
+                                    out.push(
+                                        Self::folder_drop_target(row, path.clone(), *theme, cx)
+                                            .into_any_element(),
+                                    );
                                 }
+                                out
                             }),
                     ),
             )
